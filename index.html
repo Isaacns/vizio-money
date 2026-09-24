@@ -270,6 +270,35 @@ tfoot td{border-top:1px solid var(--line2);padding-top:9px}
 @media (prefers-reduced-motion: reduce){*{transition:none!important}}
 
 /* ==========================================================================
+   §20 MOVIMENTO VIVO — sistema "ligado, fluindo" (PADRAO-MOVIMENTO-VIZIO.md)
+   Só transform/opacity/stroke; sem will-change permanente. Tudo vive dentro de
+   (prefers-reduced-motion:no-preference) — o usuário que pede menos movimento vê
+   o estado final estático (o count-up também respeita isso, no JS). Reanima
+   sozinho: render() reconstrói o DOM a cada mudança de dado, então a animação
+   de entrada/enchimento toca de novo. "Enche como um tanque": as barras sobem
+   de 0 -> valor por transform (scaleY/scaleX), nunca animando layout.
+   ========================================================================== */
+@media (prefers-reduced-motion:no-preference){
+  /* entrada suave: fade + leve subida, com stagger aplicado no JS (vmMovimento) */
+  @keyframes vmRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+  .vm-rise{animation:vmRise .42s ease-out both}
+  /* preenchimento líquido — barras verticais (gráfico anual, patrimônio, panorama) */
+  @keyframes vmFillV{from{transform:scaleY(0)}to{transform:scaleY(1)}}
+  .chart .c > i, .pano .colbar > i{transform-origin:bottom center;animation:vmFillV .72s cubic-bezier(.2,.9,.3,1) both}
+  /* preenchimento líquido — barras horizontais (orçamento, top categorias, metas, cartão) */
+  @keyframes vmFillH{from{transform:scaleX(0)}to{transform:scaleX(1)}}
+  .bar > i, .mt-barra i{transform-origin:left center;animation:vmFillH .72s cubic-bezier(.2,.9,.3,1) both}
+  /* medidor Arco de Clareza "enche" do zero (var --al = comprimento do arco) */
+  @keyframes vmArc{from{stroke-dashoffset:var(--al)}to{stroke-dashoffset:0}}
+  .vm-arc{animation:vmArc .8s ease-out both}
+  /* hover leve em linha/card clicável */
+  .feed-i{transition:transform .12s ease, background .12s ease}
+  .feed-i:hover{transform:scale(1.008)}
+  .mt-i{transition:transform .12s ease}
+  .mt-i:hover{transform:scale(1.006)}
+}
+
+/* ==========================================================================
    LINGUAGEM v2 — "cara de app, não de sistema"
    Medição do que existia: 129 elementos na 1ª tela, 29 caixas com borda,
    21 controles, 7,8% de densidade de texto. O feed do Instagram mostra ~12.
@@ -948,7 +977,11 @@ function clarityArc(ratio){
   const cx=23,cy=26,r=19, th=Math.PI*(1-f);
   const x=(cx+r*Math.cos(th)).toFixed(1), y=(cy-r*Math.sin(th)).toFixed(1);
   const col = ratio>=1?'var(--arc-4)':ratio>=0.75?'var(--arc-3)':'var(--arc-2)';
-  const fill = f<=0 ? '' : `<path d="M4 26 A19 19 0 0 1 ${x} ${y}" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round"/>`;
+  /* §20 — o medidor "enche" do zero: comprimento do arco = r · (π·f). A animação
+     vmArc corre stroke-dashoffset de --al -> 0 (só sob no-preference); em repouso
+     o offset fica 0, então o reduced-motion vê o arco cheio e estático. */
+  const al=(r*Math.PI*f).toFixed(2);
+  const fill = f<=0 ? '' : `<path d="M4 26 A19 19 0 0 1 ${x} ${y}" fill="none" stroke="${col}" stroke-width="4" stroke-linecap="round" class="vm-arc" stroke-dasharray="${al}" stroke-dashoffset="0" style="--al:${al}"/>`;
   return `<svg width="42" height="27" viewBox="0 0 46 30" aria-hidden="true"><path d="M4 26 A19 19 0 0 1 42 26" fill="none" stroke="var(--arc-track)" stroke-width="4" stroke-linecap="round"/>${fill}</svg>`;
 }
 
@@ -1206,6 +1239,40 @@ function irPara(id){
   render();
 }
 
+/* ===== §20 — count-up dos números-chave =====================================
+   O elemento carrega o valor cru em data-cv (e data-money quando é dinheiro) e
+   já nasce com o texto final escrito (fallback se o JS não rodar). Conta de 0 ->
+   alvo em ~700ms ease-out. prefers-reduced-motion -> pula a contagem, fica no
+   valor final. Reanima a cada render porque o DOM é reconstruído. */
+function vmCountUp(el, reduce){
+  const target=parseFloat(el.getAttribute('data-cv'))||0, money=el.hasAttribute('data-money');
+  const put=v=>{ el.textContent = money?BRL(v):String(Math.round(v)); };
+  if(reduce){ put(target); return; }
+  const dur=700, t0=performance.now(), ease=t=>1-Math.pow(1-t,3);
+  (function tick(now){ const t=Math.min(1,(now-t0)/dur); put(target*ease(t)); if(t<1) requestAnimationFrame(tick); })(performance.now());
+}
+/* Passe único de movimento sobre a view ativa: count-up + entrada em stagger.
+   O preenchimento das barras e o enchimento do arco são puramente CSS (animação
+   por seletor que toca a cada (re)montagem). Aqui cuidamos só do que precisa de
+   JS: contar números e escalonar a entrada de blocos/linhas. */
+function vmMovimento(){
+  const host=document.getElementById('view'+view.charAt(0).toUpperCase()+view.slice(1));
+  if(!host) return;
+  const reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+  host.querySelectorAll('[data-cv]').forEach(el=>vmCountUp(el, reduce));
+  if(reduce) return;
+  let d=0;
+  host.querySelectorAll(':scope > .card, :scope > .heroi, :scope > .rfx-solo, :scope > .grid, :scope > .kpi').forEach(el=>{
+    if(el.querySelector('.feed-i')) return;           /* o feed escalona pelas linhas, não pelo card */
+    if(el.classList.contains('kpi')){                  /* KPI: escalona as caixas, não a grade */
+      el.querySelectorAll(':scope > .box').forEach((b,i)=>{ b.classList.add('vm-rise'); b.style.animationDelay=(i*0.06)+'s'; });
+      d+=0.06; return;
+    }
+    el.classList.add('vm-rise'); el.style.animationDelay=(d+=0.06)+'s';
+  });
+  host.querySelectorAll('.feed-i').forEach((el,i)=>{ el.classList.add('vm-rise'); el.style.animationDelay=Math.min(i*0.035,0.5)+'s'; });
+}
+
 function render(){
   renderNav();
   renderStrip();
@@ -1238,6 +1305,7 @@ function render(){
      que o primeiro render() morra caso a view já venha como 'conta'. */
   if(view==='conta' && window.renderConta) window.renderConta();
   vmLigarMascaras();   /* os campos nascem a cada render — a máscara vem junto */
+  vmMovimento();       /* §20 — count-up + entrada em stagger da view ativa */
   save();
 }
 
@@ -1629,7 +1697,7 @@ function renderMonth(){
   const her=document.createElement('div'); her.className='heroi';
   her.innerHTML=`
     <div class="heroi-lb">${sf>=0?'Sobra este mês':'Falta este mês'}</div>
-    <div class="heroi-n${sf<0?' neg':''}">${BRL(Math.abs(sf))}</div>
+    <div class="heroi-n${sf<0?' neg':''}" data-cv="${Math.abs(sf)}" data-money>${BRL(Math.abs(sf))}</div>
     <div class="heroi-ctx">${heroiContexto(m)}</div>`;
   host.appendChild(her);
 
@@ -2065,9 +2133,14 @@ function vmHoje(){
   const d=new Date();
   return `${String(d.getDate()).padStart(2,'0')} de ${MONTHS[d.getMonth()]}`;
 }
+/* val numérico -> count-up em dinheiro (§20). String -> renderiza como veio
+   (retrocompatível para quem passar texto pronto). */
 function kpiBox(lab,color,val,ic){
+  const num = typeof val==='number';
+  const attr = num ? ` data-cv="${val}" data-money` : '';
+  const txt = num ? BRL(val) : val;
   return `<div class="box"><div class="lab"><span class="dot" style="background:${color}"></span>${lab}</div>
-    <div class="val" style="color:${color}">${val}</div></div>`;
+    <div class="val" style="color:${color}"${attr}>${txt}</div></div>`;
 }
 
 function entradasCard(m){
@@ -2300,10 +2373,10 @@ function renderYear(){
 
   const kpi=document.createElement('div'); kpi.className='kpi';
   kpi.innerHTML=`
-    ${kpiBox('Entradas no ano','var(--pos)',BRL(inc),'▲')}
-    ${kpiBox('Saídas no ano','var(--neg)',BRL(out),'▼')}
-    ${kpiBox('Investido no ano','var(--brand)',BRL(inv),'◆')}
-    ${kpiBox('Saldo em Dez',saldoAtual>=0?'var(--pos)':'var(--neg)',BRL(saldoAtual),saldoAtual>=0?'🎉':'⚠️')}`;
+    ${kpiBox('Entradas no ano','var(--pos)',inc,'▲')}
+    ${kpiBox('Saídas no ano','var(--neg)',out,'▼')}
+    ${kpiBox('Investido no ano','var(--brand)',inv,'◆')}
+    ${kpiBox('Saldo em Dez',saldoAtual>=0?'var(--pos)':'var(--neg)',saldoAtual,saldoAtual>=0?'🎉':'⚠️')}`;
   host.appendChild(kpi);
 
   /* Mês sem lançamento NÃO entra no gráfico: antes ele herdava o saldo e
@@ -2361,10 +2434,10 @@ function renderInvest(){
 
   const kpi=document.createElement('div'); kpi.className='kpi';
   kpi.innerHTML=`
-    ${kpiBox('Aportes no ano','var(--pos)',BRL(apo),'▲')}
-    ${kpiBox('Resgates no ano','var(--neg)',BRL(res),'▼')}
-    ${kpiBox('Balanço (investido)',bal>=0?'var(--gold)':'var(--neg)',BRL(bal),'◆')}
-    ${kpiBox('Guardado por mês','var(--brand-2)',BRL(apo/12),'~')}`;
+    ${kpiBox('Aportes no ano','var(--pos)',apo,'▲')}
+    ${kpiBox('Resgates no ano','var(--neg)',res,'▼')}
+    ${kpiBox('Balanço (investido)',bal>=0?'var(--gold)':'var(--neg)',bal,'◆')}
+    ${kpiBox('Guardado por mês','var(--brand-2)',apo/12,'~')}`;
   host.appendChild(kpi);
 
   /* Evolução do patrimônio acumulado — mês a mês, só onde houve movimento */

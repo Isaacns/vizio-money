@@ -1,5 +1,5 @@
 /* ============================================================
-   VIZIO Money — service worker  ·  v0.3
+   VIZIO Money — service worker  ·  v0.4
    Estratégia: NETWORK-FIRST para o próprio código (HTML/CSS/JS/SVG),
    com o cache servindo apenas de rede de segurança offline.
 
@@ -9,7 +9,7 @@
    antigo depois de um deploy). Cache-first é ótimo para asset imutável
    e péssimo para app que muda toda hora. Invertido de propósito.
    ============================================================ */
-const CACHE = 'vizio-money-v2.4';
+const CACHE = 'vizio-money-v2.5';
 const ASSETS = [
   './', './index.html', './landing.html', './brand.css', './aura.js', './auth.js', './tour.js',
   './termos.html', './privacidade.html', './manual.html',
