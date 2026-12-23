@@ -768,8 +768,8 @@ const DEFAULTS = {
   nome:'',
   /* Cartão: venc = dia que a fatura vence · melhor = melhor dia de compra
      (dia seguinte ao fechamento — comprar nele dá o prazo máximo). */
-  cards:[{nome:'Cartão 1',venc:10,melhor:1},{nome:'Cartão 2',venc:10,melhor:1},{nome:'Cartão 3',venc:10,melhor:1},
-         {nome:'Cartão 4',venc:10,melhor:1},{nome:'Cartão 5',venc:10,melhor:1}],
+  cards:[{nome:'Cartão Azul',venc:10,melhor:1},{nome:'Cartão Verde',venc:10,melhor:1},{nome:'Cartão Roxo',venc:10,melhor:1},
+         {nome:'Cartão Cinza',venc:10,melhor:1},{nome:'Cartão Preto',venc:10,melhor:1}],
   categories:['Moradia','Apartamento','Assinaturas','Saúde','Alimentação','Lazer','Uber','Beleza','Roupas','Presentes','Essencial','Contas de Casa','Educação','Lanches','Imprevistos','Outros'],
   payments:['Pix','Débito'], /* + cartões (crédito) são adicionados dinamicamente */
   budgets:{Moradia:200,Apartamento:1500,Assinaturas:80,'Saúde':150,'Alimentação':800,Lazer:200,Uber:100,Beleza:80,Roupas:150,Presentes:80,Essencial:400,'Contas de Casa':300,'Educação':150,Lanches:100,Imprevistos:200,Outros:100},
@@ -1329,8 +1329,11 @@ const CHAT_QUANDO = {
   hoje:0, 'ontem':1, 'anteontem':2
 };
 /* "no pix", "no crédito", "no C6" — o cartão vem do cadastro do usuário. */
+/* sem acento dos dois lados: "cartao azul" casa com o cartão "Cartão Azul". */
+const semAcento = x => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 function chatPagamento(t){
-  for(const c of cardNames()) if(new RegExp(`\\b${c.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`).test(t)) return c;
+  const ts=semAcento(t);
+  for(const c of cardNames()) if(new RegExp(`\\b${semAcento(c.toLowerCase()).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`).test(ts)) return c;
   if(/\bcr[eé]dito\b|\bcart[aã]o\b/.test(t)) return cardNames()[0] || 'Pix';
   if(/\bd[eé]bito\b/.test(t)) return 'Débito';
   if(/\bpix\b|\bdinheiro\b|\bespecie\b|\bespécie\b/.test(t)) return 'Pix';
@@ -1419,7 +1422,11 @@ function chatInterpretar(txt, mesRef){
   desc = desc.replace(/\bdia\s+\d{1,2}\b|\b\d{1,2}\/\d{1,2}\b/ig,' ')
              .replace(/\b(no|na|de|do|da|em|com|pelo|pela|reais?|real|pila|contos?|r\$)\b/ig,' ')
              .replace(/\s+/g,' ').trim();
-  if(pay) desc = desc.replace(new RegExp(`\\b${pay}\\b`,'i'),'').replace(/\s+/g,' ').trim();
+  if(pay){ /* tira o nome do cartão da descrição, com ou sem acento */
+    desc = desc.normalize('NFC');
+    const alvo = semAcento(pay).toLowerCase(), i = semAcento(desc).toLowerCase().indexOf(alvo);
+    if(i>=0 && semAcento(desc).length===desc.length) desc = (desc.slice(0,i)+' '+desc.slice(i+alvo.length)).replace(/\s+/g,' ').trim();
+  }
   if(!desc) desc = ct?.cat || (tipo==='in'?'Entrada':tipo==='ap'?'Guardado':'Gasto');
   desc = desc.charAt(0).toUpperCase()+desc.slice(1);
 
