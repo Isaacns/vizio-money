@@ -1424,7 +1424,7 @@ function chatInterpretar(txt, mesRef){
              .replace(/\s+/g,' ').trim();
   if(pay){ /* tira o nome do cartão da descrição, com ou sem acento */
     desc = desc.normalize('NFC');
-    const alvo = semAcento(pay).toLowerCase(), i = semAcento(desc).toLowerCase().indexOf(alvo);
+    const alvo = semAcento(pay).toLowerCase(), i = semAcento(desc).toLowerCase().search(new RegExp(`\\b${alvo.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`));
     if(i>=0 && semAcento(desc).length===desc.length) desc = (desc.slice(0,i)+' '+desc.slice(i+alvo.length)).replace(/\s+/g,' ').trim();
   }
   if(!desc) desc = ct?.cat || (tipo==='in'?'Entrada':tipo==='ap'?'Guardado':'Gasto');
