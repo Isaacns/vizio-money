@@ -768,8 +768,8 @@ const DEFAULTS = {
   nome:'',
   /* Cartão: venc = dia que a fatura vence · melhor = melhor dia de compra
      (dia seguinte ao fechamento — comprar nele dá o prazo máximo). */
-  cards:[{nome:'C6',venc:10,melhor:1},{nome:'Nu',venc:10,melhor:1},{nome:'MP',venc:10,melhor:1},
-         {nome:'C&A',venc:10,melhor:1},{nome:'RCHL',venc:10,melhor:1}],
+  cards:[{nome:'Cartão 1',venc:10,melhor:1},{nome:'Cartão 2',venc:10,melhor:1},{nome:'Cartão 3',venc:10,melhor:1},
+         {nome:'Cartão 4',venc:10,melhor:1},{nome:'Cartão 5',venc:10,melhor:1}],
   categories:['Moradia','Apartamento','Assinaturas','Saúde','Alimentação','Lazer','Uber','Beleza','Roupas','Presentes','Essencial','Contas de Casa','Educação','Lanches','Imprevistos','Outros'],
   payments:['Pix','Débito'], /* + cartões (crédito) são adicionados dinamicamente */
   budgets:{Moradia:200,Apartamento:1500,Assinaturas:80,'Saúde':150,'Alimentação':800,Lazer:200,Uber:100,Beleza:80,Roupas:150,Presentes:80,Essencial:400,'Contas de Casa':300,'Educação':150,Lanches:100,Imprevistos:200,Outros:100},
@@ -1667,7 +1667,7 @@ function feedItens(m){
   mm.investments.forEach((x,i)=> it.push({t:x.tipo==='resgate'?'resg':'ap', d:x.date, nome:x.place,
     sub:x.tipo==='resgate'?'resgatado':'guardado', v:+x.value, i}));
   installmentItems(m).forEach(p=> it.push({t:'parc', d:p.data||today(m), nome:p.desc,
-    sub:`${p.n}/${p.parcelas} · ${p.card}`, v:+p.value, fixo:true}));
+    sub:`${p.n}/${p.of} · ${p.card}`, v:+p.value, fixo:true}));
   return it.sort((a,b)=> String(b.d||'').localeCompare(String(a.d||'')));
 }
 const FEED_IC = { in:'↓', out:'↑', ap:'◆', resg:'◇', parc:'▣' };
@@ -2602,26 +2602,28 @@ function importData(e){const f=e.target.files[0];if(!f)return;const rd=new FileR
 
 function loadDemo(){
   const m=6; // Julho
+  /* o exemplo usa os cartões da própria conta, seja qual for o nome deles */
+  const cn=cardNames(), c1=cn[0]||'Pix', c2=cn[1]||c1, c3=cn[2]||c1;
   const mm=month(m); mm.opening=812.46;
   mm.incomes=[{date:'2026-07-03',desc:'Pagamento do emprego',value:4870.25},{date:'2026-07-08',desc:'Aula particular',value:128.35},
     {date:'2026-07-14',desc:'Freelance de design',value:936.40},{date:'2026-07-19',desc:'Venda de bicicleta usada',value:415.80}];
   mm.expenses=[{date:'2026-07-10',desc:'Conta de luz',cat:'Contas de Casa',pay:'Pix',value:143.28},
     {date:'2026-07-10',desc:'Conta de água',cat:'Contas de Casa',pay:'Pix',value:67.55},
     {date:'2026-07-08',desc:'Aluguel',cat:'Apartamento',pay:'Pix',value:1384.70},
-    {date:'2026-07-13',desc:'Streaming de música',cat:'Assinaturas',pay:'Nu',value:27.35},
-    {date:'2026-07-15',desc:'Feira da semana',cat:'Alimentação',pay:'C6',value:186.42},
-    {date:'2026-07-18',desc:'Cinema',cat:'Lazer',pay:'Nu',value:54.60},
-    {date:'2026-07-16',desc:'Chuveiro novo',cat:'Moradia',pay:'MP',value:118.90}];
+    {date:'2026-07-13',desc:'Streaming de música',cat:'Assinaturas',pay:c2,value:27.35},
+    {date:'2026-07-15',desc:'Feira da semana',cat:'Alimentação',pay:c1,value:186.42},
+    {date:'2026-07-18',desc:'Cinema',cat:'Lazer',pay:c2,value:54.60},
+    {date:'2026-07-16',desc:'Chuveiro novo',cat:'Moradia',pay:c3,value:118.90}];
   mm.investments=[{date:'2026-07-07',place:'Reserva de emergência',value:325,tipo:'aporte'}];
   /* junho com crédito, para a Fatura a pagar de julho não nascer zerada */
   const jun=month(5);
-  jun.expenses=[{date:'2026-06-12',desc:'Hortifruti',cat:'Alimentação',pay:'C6',value:312.85},
-                {date:'2026-06-20',desc:'Remédios',cat:'Saúde',pay:'Nu',value:71.30}];
+  jun.expenses=[{date:'2026-06-12',desc:'Hortifruti',cat:'Alimentação',pay:c1,value:312.85},
+                {date:'2026-06-20',desc:'Remédios',cat:'Saúde',pay:c2,value:71.30}];
   S.purchases=[
-    {id:uid(),desc:'Curso de inglês',cat:'Educação',card:'C6',value:84.15,parcelas:12,start:5,data:'2026-06-05'},
-    {id:uid(),desc:'Fone de ouvido',cat:'Presentes',card:'MP',value:62.45,parcelas:5,start:5,data:'2026-06-09'},
-    {id:uid(),desc:'Casaco de inverno',cat:'Roupas',card:'Nu',value:43.75,parcelas:4,start:5,data:'2026-06-16'},
-    {id:uid(),desc:'Conserto do notebook',cat:'Imprevistos',card:'MP',value:97.60,parcelas:3,start:5,data:'2026-06-23'}];
+    {id:uid(),desc:'Curso de inglês',cat:'Educação',card:c1,value:84.15,parcelas:12,start:5,data:'2026-06-05'},
+    {id:uid(),desc:'Fone de ouvido',cat:'Presentes',card:c3,value:62.45,parcelas:5,start:5,data:'2026-06-09'},
+    {id:uid(),desc:'Casaco de inverno',cat:'Roupas',card:c2,value:43.75,parcelas:4,start:5,data:'2026-06-16'},
+    {id:uid(),desc:'Conserto do notebook',cat:'Imprevistos',card:c3,value:97.60,parcelas:3,start:5,data:'2026-06-23'}];
   activeMonth=6; view='month'; toast('Exemplo de Julho carregado ✨'); render();
 }
 
