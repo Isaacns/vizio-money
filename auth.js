@@ -82,12 +82,14 @@ const VM_SYNC_DEBOUNCE = 2500;
 let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
 
 /* plan vem do gating (servidor) e updatedAt é metadado — nenhum dos dois viaja. */
-/* Mês vazio também não: ele nasce só de olhar a tela, e olhar não é mudança de
-   dado — contaria como alteração e poria uma cópia velha por cima da nuvem. */
+const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc; return resto; };
+/* Para saber se MUDOU, mês vazio não conta: ele nasce só de olhar a tela, e
+   olhar não é mudança de dado. Só na comparação — o envio leva o documento
+   inteiro, senão um aparelho com versão antiga recriaria os meses vazios e
+   poria a cópia velha dele por cima da nuvem. */
 const vmMesVazio = x => !!x && x.opening===null && ['incomes','investments','expenses'].every(k=>x[k]?.length===0);
-const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc;
-  resto.months = Object.fromEntries(Object.entries(doc.months).filter(([,x])=>!vmMesVazio(x)));
-  return resto; };
+const vmConteudo = (doc=S) => ({ ...vmPayload(doc),
+  months: Object.fromEntries(Object.entries(doc.months||{}).filter(([,x])=>!vmMesVazio(x))) });
 /* O banco devolve as chaves em outra ordem: compara sem depender dela. */
 const vmCanon = o => JSON.stringify(o, (k,v)=> v && typeof v==='object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a],[b])=> a<b?-1:1)) : v);
@@ -110,7 +112,7 @@ function vmSyncChip(estado){
 
 function vmNuvemAgendar(){
   if(!_vmPushLiberado || !VM.user) return;
-  const j = JSON.stringify(vmPayload());
+  const j = JSON.stringify(vmConteudo());
   if(j === _vmUltimoPayload) return;   // render não é mudança de dado
   _vmUltimoPayload = j;
   S.updatedAt = Date.now();
@@ -122,6 +124,7 @@ function vmNuvemAgendar(){
 window.vmNuvemAgendar = vmNuvemAgendar;
 
 async function vmNuvemEmpurrar(){
+  _vmSyncTimer = null;   // já está subindo: ocultar a aba depois não reenvia cópia velha
   if(!VM.user) return;
   try{
     const { error } = await vmdb.from('vm_dados').upsert({
@@ -173,7 +176,7 @@ async function vmNuvemPuxar(){
       S.plan = planoAtual;          // quem manda no plano é o gating
       S.updatedAt = tsNuvem;
       localStorage.setItem(KEY, JSON.stringify(S));
-      _vmUltimoPayload = JSON.stringify(vmPayload());
+      _vmUltimoPayload = JSON.stringify(vmConteudo());
       _vmPushLiberado = true;
       vmSyncChip('ok');
       render();
@@ -187,8 +190,8 @@ async function vmNuvemPuxar(){
          primeira troca de tela subiria esta cópia por cima do que outro
          aparelho lançou depois. Diferente: foi lançado aqui sem conexão — sobe. */
       const nuvem = migrate({ ...structuredClone(DEFAULTS), ...data.dados });
-      if(vmCanon(vmPayload(nuvem)) !== vmCanon(vmPayload())){ _vmUltimoPayload = null; vmNuvemAgendar(); return; }
-      _vmUltimoPayload = JSON.stringify(vmPayload());
+      if(vmCanon(vmConteudo(nuvem)) !== vmCanon(vmConteudo())){ _vmUltimoPayload = null; vmNuvemAgendar(); return; }
+      _vmUltimoPayload = JSON.stringify(vmConteudo());
       vmSyncChip('ok');
     }
   }catch(e){
