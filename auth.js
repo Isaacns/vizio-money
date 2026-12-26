@@ -104,36 +104,113 @@ const vmCanon = o => JSON.stringify(o, (k,v)=> v && typeof v==='object' && !Arra
 /* ================= DE QUEM É O DOCUMENTO =================
    S.dono = a conta dona dos dados deste aparelho. Nada sobe para uma conta que
    não seja a dona. Trocou de conta: o que ainda não subiu fica guardado à parte
-   e volta quando a dona entrar de novo. */
-const vmChaveGuardada = uid => KEY + ':' + (uid || 'sem-dono');
+   e volta quando a dona entrar de novo. O que foi lançado sem conta não tem como
+   saber de quem é: fica separado e o app PERGUNTA a quem entrar. */
+const VM_SEM_DONO = KEY + ':sem-dono', VM_APAGADA = KEY + ':apagada';
+const vmChaveGuardada = uid => KEY + ':' + uid;
 const vmLerDoc = k => { try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } };
-const vmTudoSubiu = () => S.dono && _vmPushLiberado && !vmTemEnvio()
-  && JSON.stringify(vmConteudo()) === _vmUltimoPayload;
+const vmTudoSubiu = () => _vmPushLiberado && !vmTemEnvio() && JSON.stringify(vmConteudo()) === _vmUltimoPayload;
+const vmIntocado = () => { const c = d => vmCanon({ ...vmConteudo(d), current:0, hourlyWage:null }); return c(S) === c(DEFAULTS); };
 
-function vmTrocarDoc(uid, guardar = !vmTudoSubiu()){
-  const de = S.dono, guardada = vmChaveGuardada(de);
-  if(guardar && +(S.updatedAt||0) >= +(vmLerDoc(guardada)?.updatedAt||0)) localStorage.setItem(guardada, JSON.stringify(S));
+function vmGuardarDoc(){
+  if(!S.dono){
+    if(!vmIntocado()) localStorage.setItem(VM_SEM_DONO, JSON.stringify([...(vmLerDoc(VM_SEM_DONO)||[]), { doc:S, nao:[] }]));
+    return;
+  }
+  if(vmTudoSubiu() || localStorage.getItem(VM_APAGADA) === S.dono) return;
+  const k = vmChaveGuardada(S.dono);
+  if(+(S.updatedAt||0) >= +(vmLerDoc(k)?.updatedAt||0)) localStorage.setItem(k, JSON.stringify(S));
+}
+
+function vmTrocarDoc(uid){
+  const de = S.dono;
+  vmGuardarDoc();
   clearTimeout(_vmSyncTimer); _vmSyncTimer = null;
   _vmPushLiberado = false; _vmUltimoPayload = null; _vmConfirmado = null;
 
   const disco = vmLerDoc(KEY);   // outra aba pode já estar na conta nova
   const achado = uid && [disco, vmLerDoc(vmChaveGuardada(uid))].filter(d=>d?.dono===uid)
     .sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))[0];
-  const novo = achado ? migrate(achado) : structuredClone(DEFAULTS);
-  Object.keys(S).forEach(k => delete S[k]);   // muta, não reatribui
-  Object.assign(S, novo, { plan:'free', dono: uid || undefined });
+  vmPorDoc(achado ? migrate(achado) : structuredClone(DEFAULTS), uid || undefined);
   if(uid || !disco || disco.dono === de) localStorage.setItem(KEY, JSON.stringify(S));
   if(uid) localStorage.removeItem(vmChaveGuardada(uid));
   activeMonth = mesAtual(); view = 'month';
 }
+function vmPorDoc(novo, dono){   // muta, não reatribui
+  const plan = S.dono === dono ? S.plan : 'free';
+  Object.keys(S).forEach(k => delete S[k]);
+  Object.assign(S, novo, { plan, dono });
+}
 
-/* Entrou alguém. Sem dono e nunca sincronizado: usou sem conta, os dados são de
-   quem entra. Sem dono mas já sincronizado (cópia da versão anterior): ao abrir
-   o app com a sessão ativa é desta conta; senão a leitura da nuvem decide. */
+/* Entrou alguém. `abrindo` = a sessão já estava neste aparelho: a cópia da versão
+   anterior, que não anotava dono, é dela. */
 function vmAssumirDoc(uid, abrindo){
   if(S.dono === uid) return;
-  if(S.dono || vmLerDoc(vmChaveGuardada(uid))) return vmTrocarDoc(uid);
-  if(abrindo || !S.updatedAt) S.dono = uid;
+  if(!S.dono && abrindo) S.dono = uid; else vmTrocarDoc(uid);
+}
+
+/* Soma em `alvo` o que só existe em `d`. Não apaga nem altera o que já está lá;
+   cartão e categoria só vêm se algum lançamento somado usar. */
+function vmJuntar(alvo, d){
+  const novos = [];
+  const soma = (a, b) => { const tem = a.map(x=>vmCanon(x));
+    for(const x of b||[]){ const i = tem.indexOf(vmCanon(x));
+      if(i >= 0) tem.splice(i,1);
+      else if(!(x.id && a.some(y=>y.id===x.id))){ a.push(structuredClone(x)); novos.push(x); } } };
+  let saldos = 0;
+  for(const [m,x] of Object.entries(d.months||{})){
+    if(vmMesVazio(x)) continue;
+    const y = alvo.months[m] ??= { opening:null, incomes:[], investments:[], expenses:[] };
+    if((y.opening===null || y.opening==='') && x.opening!==null && x.opening!==''){ y.opening = x.opening; saldos++; }
+    for(const k of ['incomes','investments','expenses']) soma(y[k], x[k]);
+  }
+  for(const k of ['purchases','dividas','metas']) soma(alvo[k], d[k]);
+  for(const x of novos){
+    const c = (d.cards||[]).find(c=>c.nome===(x.card||x.pay));
+    if(c && !alvo.cards.some(y=>y.nome===c.nome)) alvo.cards.push(structuredClone(c));
+    if(x.cat && !alvo.categories.includes(x.cat)){ alvo.categories.push(x.cat); if(d.budgets?.[x.cat]!=null) alvo.budgets[x.cat] = d.budgets[x.cat]; }
+  }
+  return novos.length + saldos;
+}
+
+/* Depois de ler a nuvem: há lançamentos sem dono neste aparelho? Conta nova recebe
+   direto o que a pessoa lançou antes de criá-la; cópia com o mesmo carimbo da
+   nuvem é comprovadamente dela; o resto se pergunta, um conjunto por vez. */
+let _vmPerguntaTimer = null, _vmPerguntaDepois = null;   // "depois" = na próxima abertura
+function vmSemDono(uid, contaVazia, tsNuvem){
+  clearTimeout(_vmPerguntaTimer);
+  if(VM.user?.id !== uid || S.dono !== uid || !_vmPushLiberado) return;
+  const gravar = l => l.length ? localStorage.setItem(VM_SEM_DONO, JSON.stringify(l)) : localStorage.removeItem(VM_SEM_DONO);
+  const receber = (doc) => {
+    if(contaVazia && vmIntocado()) vmPorDoc({ ...doc, updatedAt:S.updatedAt, hourlyWage:doc.hourlyWage ?? S.hourlyWage }, uid); else vmJuntar(S, doc);
+    contaVazia = false; save(); render();
+  };
+  for(const item of vmLerDoc(VM_SEM_DONO)||[]){
+    if(item.nao.includes(uid)) continue;
+    const doc = migrate(structuredClone(item.doc)), ts = item.doc.updatedAt;
+    const n = vmJuntar(structuredClone(S), doc);
+    const tirar = () => gravar((vmLerDoc(VM_SEM_DONO)||[]).filter(x=>vmCanon(x)!==vmCanon(item)));
+    if(contaVazia ? !ts : (!n || (ts && ts===tsNuvem))){ receber(doc); tirar(); continue; }
+    if(!n){ tirar(); continue; }
+    if(_vmPerguntaDepois === uid) return;
+
+    const r = document.getElementById('overlayRoot');
+    if(r.innerHTML.trim()){ _vmPerguntaTimer = setTimeout(()=> vmSemDono(uid, contaVazia, tsNuvem), 800); return; }
+    r.innerHTML = `<div class="overlay"><div class="sheet">
+      <h2>Estes lançamentos são seus?</h2>
+      <p class="budmeta" style="margin:8px 0 12px">Há <b>${n} ${n===1?'lançamento':'lançamentos'}</b> neste aparelho feitos sem entrar numa conta.
+      Se são seus, eu somo à sua conta sem mexer no que já está nela. Se outra pessoa usa este aparelho, responda que não.</p>
+      <button class="btn btn-money" id="sd-sim" style="width:100%">São meus, somar à minha conta</button>
+      <button class="btn btn-ghost" id="sd-nao" style="width:100%;margin-top:8px">Não são meus</button>
+      <button class="linklike" id="sd-depois">Decidir depois</button>
+    </div></div>`;
+    const fechar = () => { r.innerHTML=''; };
+    const segue = f => () => { fechar(); if(VM.user?.id !== uid || S.dono !== uid) return; f(); vmSemDono(uid, contaVazia, tsNuvem); };
+    document.getElementById('sd-sim').onclick = segue(()=>{ receber(doc); tirar(); toast('Lançamentos somados à sua conta'); });
+    document.getElementById('sd-nao').onclick = segue(()=> gravar((vmLerDoc(VM_SEM_DONO)||[]).map(x=>vmCanon(x)===vmCanon(item) ? { ...x, nao:[...x.nao, uid] } : x)));
+    document.getElementById('sd-depois').onclick = ()=>{ _vmPerguntaDepois = uid; fechar(); };
+    return;
+  }
 }
 
 function vmSyncChip(estado){
@@ -153,7 +230,9 @@ function vmSyncChip(estado){
 }
 
 function vmNuvemAgendar(){
-  if(!_vmPushLiberado || !VM.user || S.dono !== VM.user.id) return;
+  if(!_vmPushLiberado || !VM.user) return;
+  S.dono ??= VM.user.id;               // zerou ou importou dentro da própria conta
+  if(S.dono !== VM.user.id) return;
   const j = JSON.stringify(vmConteudo());
   if(j === _vmUltimoPayload) return;   // render não é mudança de dado
   _vmUltimoPayload = j;
@@ -212,11 +291,7 @@ async function vmNuvemPuxar(){
     if(error) throw error;
 
     const tsNuvem  = +(data?.client_ts || 0);
-    if(S.dono !== uid){
-      /* Cópia da versão anterior, sem dono: o mesmo carimbo prova que é daqui. */
-      if(!S.dono && data && S.updatedAt === tsNuvem) S.dono = uid;
-      else { vmTrocarDoc(uid); render(); }
-    }
+    if(S.dono !== uid){ vmTrocarDoc(uid); render(); }
     const tsLocal  = +(S.updatedAt || 0);
 
     if(data && tsNuvem > tsLocal){
@@ -233,7 +308,7 @@ async function vmNuvemPuxar(){
       _vmConfirmado = tsNuvem;      // o que valia era o da nuvem: nada velho para reenviar
       _vmPushLiberado = true;
       vmSyncChip('ok');
-      render();
+      render(); vmSemDono(uid, false, tsNuvem);
       return;
     }
 
@@ -244,11 +319,10 @@ async function vmNuvemPuxar(){
          primeira troca de tela subiria esta cópia por cima do que outro
          aparelho lançou depois. Diferente: foi lançado aqui sem conexão — sobe. */
       const nuvem = migrate({ ...structuredClone(DEFAULTS), ...data.dados });
-      if(vmCanon(vmConteudo(nuvem)) !== vmCanon(vmConteudo())){ _vmUltimoPayload = null; vmNuvemAgendar(); return; }
-      _vmUltimoPayload = JSON.stringify(vmConteudo());
-      _vmConfirmado = S.updatedAt;
-      vmSyncChip('ok');
+      if(vmCanon(vmConteudo(nuvem)) !== vmCanon(vmConteudo())){ _vmUltimoPayload = null; vmNuvemAgendar(); }
+      else { _vmUltimoPayload = JSON.stringify(vmConteudo()); _vmConfirmado = S.updatedAt; vmSyncChip('ok'); }
     }
+    vmSemDono(uid, !data, tsNuvem);
   }catch(e){
     if(VM.user?.id !== uid) return;
     console.warn('VIZIO Money · sync ↓:', e.message);
@@ -910,7 +984,8 @@ async function vmApagarConta(){
       const j = await resp.json();
       if(!resp.ok || !j.ok) throw new Error(j.erro||'Falhou');
       const uid = VM.user.id;
-      vmTrocarDoc(null, false);                          // apagar é apagar: nada fica guardado
+      localStorage.setItem(VM_APAGADA, uid);             // nem esta nem outra aba guarda cópia
+      vmTrocarDoc(null);
       localStorage.removeItem(vmChaveGuardada(uid));
       _vmSaindo = true;
       await vmdb.auth.signOut();
@@ -1084,15 +1159,10 @@ window.paywall = function(reason){
   const hash = new URLSearchParams((location.hash||'').replace(/^#/,''));
   const ehRecovery = hash.get('type')==='recovery';
 
-  try{ await vmCarregarSessao(true); }
+  /* Sessão que chegou pelo link do e-mail não prova de quem são os dados daqui. */
+  try{ await vmCarregarSessao(!hash.has('access_token') && !ehRecovery); }
   catch(e){ console.warn('VIZIO Money · acesso:', e.message); }  // falha aberta
   vmChrome(); render();
-
-  /* Puxa ANTES de liberar qualquer escrita — a trava contra sobrescrever
-     a nuvem com uma cópia velha deste aparelho. */
-  await vmNuvemPuxar();
-
-  if(ehRecovery && VM.user){ vmDefinirSenha(false); }
 
   /* A biblioteca chama isto com a trava da sessão na mão: esperar aqui por
      qualquer consulta dela trava tudo (sair não saía, e a sincronização parava
@@ -1115,6 +1185,12 @@ window.paywall = function(reason){
     });
     if(evt==='PASSWORD_RECOVERY') setTimeout(()=> vmDefinirSenha(false));
   });
+
+  /* Puxa ANTES de liberar qualquer escrita — a trava contra sobrescrever
+     a nuvem com uma cópia velha deste aparelho. */
+  await vmNuvemPuxar();
+
+  if(ehRecovery && VM.user){ vmDefinirSenha(false); }
 
   await vmTentarConvite();   // já estava logado e abriu o link
 
