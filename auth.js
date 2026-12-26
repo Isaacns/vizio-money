@@ -29,9 +29,10 @@ const VM = {
 window.VM = VM;
 
 /* ================= estado ================= */
-async function vmCarregarSessao(){
+async function vmCarregarSessao(abrindo=false){
   const { data:{ session } } = await vmdb.auth.getSession();
   VM.user = session?.user ?? null;
+  if(VM.user) vmAssumirDoc(VM.user.id, abrindo);   // antes de qualquer save()
   if(!VM.user){ VM.perfil=null; VM.assina=null; VM.admin=false; VM.status='none'; VM.source=null; VM.ready=true; return; }
 
   const [perfil, assina] = await Promise.all([
@@ -39,6 +40,7 @@ async function vmCarregarSessao(){
     vmdb.from('vm_assinaturas').select('plan,status,source,current_period_end').eq('user_id',VM.user.id).maybeSingle()
   ]);
 
+  if(VM.user?.id !== session.user.id) return;   // trocou de conta enquanto eu lia
   VM.perfil = perfil.data || null;
   VM.assina = assina.data || null;
   VM.admin  = !!VM.perfil?.is_admin;
@@ -86,8 +88,8 @@ let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
 let _vmConfirmado = null;
 const vmTemEnvio = () => _vmSyncTimer || (_vmPushLiberado && S.updatedAt !== _vmConfirmado);
 
-/* plan vem do gating (servidor) e updatedAt é metadado — nenhum dos dois viaja. */
-const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc; return resto; };
+/* plan vem do gating (servidor); updatedAt e dono são metadados — nenhum viaja. */
+const vmPayload = (doc=S) => { const { plan, updatedAt, dono, ...resto } = doc; return resto; };
 /* Para saber se MUDOU, mês vazio não conta: ele nasce só de olhar a tela, e
    olhar não é mudança de dado. Só na comparação — o envio leva o documento
    inteiro, senão um aparelho com versão antiga recriaria os meses vazios e
@@ -98,6 +100,41 @@ const vmConteudo = (doc=S) => ({ ...vmPayload(doc),
 /* O banco devolve as chaves em outra ordem: compara sem depender dela. */
 const vmCanon = o => JSON.stringify(o, (k,v)=> v && typeof v==='object' && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a],[b])=> a<b?-1:1)) : v);
+
+/* ================= DE QUEM É O DOCUMENTO =================
+   S.dono = a conta dona dos dados deste aparelho. Nada sobe para uma conta que
+   não seja a dona. Trocou de conta: o que ainda não subiu fica guardado à parte
+   e volta quando a dona entrar de novo. */
+const vmChaveGuardada = uid => KEY + ':' + (uid || 'sem-dono');
+const vmLerDoc = k => { try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } };
+const vmTudoSubiu = () => S.dono && _vmPushLiberado && !vmTemEnvio()
+  && JSON.stringify(vmConteudo()) === _vmUltimoPayload;
+
+function vmTrocarDoc(uid, guardar = !vmTudoSubiu()){
+  const de = S.dono, guardada = vmChaveGuardada(de);
+  if(guardar && +(S.updatedAt||0) >= +(vmLerDoc(guardada)?.updatedAt||0)) localStorage.setItem(guardada, JSON.stringify(S));
+  clearTimeout(_vmSyncTimer); _vmSyncTimer = null;
+  _vmPushLiberado = false; _vmUltimoPayload = null; _vmConfirmado = null;
+
+  const disco = vmLerDoc(KEY);   // outra aba pode já estar na conta nova
+  const achado = uid && [disco, vmLerDoc(vmChaveGuardada(uid))].filter(d=>d?.dono===uid)
+    .sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0))[0];
+  const novo = achado ? migrate(achado) : structuredClone(DEFAULTS);
+  Object.keys(S).forEach(k => delete S[k]);   // muta, não reatribui
+  Object.assign(S, novo, { plan:'free', dono: uid || undefined });
+  if(uid || !disco || disco.dono === de) localStorage.setItem(KEY, JSON.stringify(S));
+  if(uid) localStorage.removeItem(vmChaveGuardada(uid));
+  activeMonth = mesAtual(); view = 'month';
+}
+
+/* Entrou alguém. Sem dono e nunca sincronizado: usou sem conta, os dados são de
+   quem entra. Sem dono mas já sincronizado (cópia da versão anterior): ao abrir
+   o app com a sessão ativa é desta conta; senão a leitura da nuvem decide. */
+function vmAssumirDoc(uid, abrindo){
+  if(S.dono === uid) return;
+  if(S.dono || vmLerDoc(vmChaveGuardada(uid))) return vmTrocarDoc(uid);
+  if(abrindo || !S.updatedAt) S.dono = uid;
+}
 
 function vmSyncChip(estado){
   const el = document.getElementById('syncChip'); if(!el) return;
@@ -116,7 +153,7 @@ function vmSyncChip(estado){
 }
 
 function vmNuvemAgendar(){
-  if(!_vmPushLiberado || !VM.user) return;
+  if(!_vmPushLiberado || !VM.user || S.dono !== VM.user.id) return;
   const j = JSON.stringify(vmConteudo());
   if(j === _vmUltimoPayload) return;   // render não é mudança de dado
   _vmUltimoPayload = j;
@@ -130,7 +167,7 @@ window.vmNuvemAgendar = vmNuvemAgendar;
 
 async function vmNuvemEmpurrar(){
   _vmSyncTimer = null;
-  if(!VM.user) return;
+  if(!VM.user || S.dono !== VM.user.id) return;
   const uid = VM.user.id, ts = S.updatedAt || Date.now();
   try{
     const { error } = await vmdb.from('vm_dados').upsert({
@@ -167,13 +204,20 @@ async function vmNuvemPuxarSeVelho(minMs = 4000){
 async function vmNuvemPuxar(){
   if(!VM.user){ _vmPushLiberado = false; vmSyncChip('local'); return; }
   _vmUltimoPull = Date.now();
+  const uid = VM.user.id;
   try{
     const { data, error } = await vmdb.from('vm_dados')
-      .select('dados, client_ts').eq('user_id', VM.user.id).maybeSingle();
+      .select('dados, client_ts').eq('user_id', uid).maybeSingle();
+    if(VM.user?.id !== uid) return;            // trocou de conta no meio da leitura
     if(error) throw error;
 
-    const tsLocal  = +(S.updatedAt || 0);
     const tsNuvem  = +(data?.client_ts || 0);
+    if(S.dono !== uid){
+      /* Cópia da versão anterior, sem dono: o mesmo carimbo prova que é daqui. */
+      if(!S.dono && data && S.updatedAt === tsNuvem) S.dono = uid;
+      else { vmTrocarDoc(uid); render(); }
+    }
+    const tsLocal  = +(S.updatedAt || 0);
 
     if(data && tsNuvem > tsLocal){
       /* Nuvem mais nova: adota. Mutação no lugar (não reatribuo S) para não
@@ -183,7 +227,7 @@ async function vmNuvemPuxar(){
       Object.keys(S).forEach(k => delete S[k]);
       Object.assign(S, novo);
       S.plan = planoAtual;          // quem manda no plano é o gating
-      S.updatedAt = tsNuvem;
+      S.updatedAt = tsNuvem; S.dono = uid;
       localStorage.setItem(KEY, JSON.stringify(S));
       _vmUltimoPayload = JSON.stringify(vmConteudo());
       _vmConfirmado = tsNuvem;      // o que valia era o da nuvem: nada velho para reenviar
@@ -206,6 +250,7 @@ async function vmNuvemPuxar(){
       vmSyncChip('ok');
     }
   }catch(e){
+    if(VM.user?.id !== uid) return;
     console.warn('VIZIO Money · sync ↓:', e.message);
     vmSyncChip('erro');
     _vmPushLiberado = false;   // não puxei: não tenho direito de empurrar
@@ -790,13 +835,26 @@ window.renderConta = function renderConta(){
     window.open(vmSubscribeUrl(),'_blank','noopener'); toast('Finalize o pagamento na aba aberta');
   });
   host.querySelector('#cfg-portal')?.addEventListener('click', ()=> vmAbrirPortal(host.querySelector('#cfg-portal')));
-  host.querySelector('#cfg-sair').onclick = async ()=>{
-    await vmdb.auth.signOut(); await vmRefreshPlan(); view='month'; render(); toast('Você saiu');
-  };
+  host.querySelector('#cfg-sair').onclick = vmSair;
   host.querySelector('#cfg-apagar').onclick = vmApagarConta;
 
   vmLigarMascaras(host);
 };
+
+/* Sair: sobe o que falta e só então encerra. A troca do documento acontece no
+   aviso SIGNED_OUT, que vale também para as outras abas abertas. */
+let _vmSaindo = false;
+async function vmSair(){
+  if(_vmSaindo) return; _vmSaindo = true;
+  try{
+    if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null;
+      await Promise.race([vmNuvemEmpurrar(), new Promise(r=>setTimeout(r,5000))]); }
+    const { error } = await vmdb.auth.signOut();
+    if(error) return toast('Sem conexão: você continua na conta. Tente sair de novo.');
+    await vmRefreshPlan();
+    document.getElementById('overlayRoot').innerHTML=''; toast('Você saiu');
+  }finally{ _vmSaindo = false; }
+}
 
 /* Portal do Stripe — mesma função para a tela de conta e a folha antiga. */
 async function vmAbrirPortal(btn){
@@ -851,7 +909,10 @@ async function vmApagarConta(){
       });
       const j = await resp.json();
       if(!resp.ok || !j.ok) throw new Error(j.erro||'Falhou');
-      localStorage.removeItem(KEY);
+      const uid = VM.user.id;
+      vmTrocarDoc(null, false);                          // apagar é apagar: nada fica guardado
+      localStorage.removeItem(vmChaveGuardada(uid));
+      _vmSaindo = true;
       await vmdb.auth.signOut();
       r.innerHTML='';
       toast('Conta apagada. Sentiremos sua falta.');
@@ -933,9 +994,7 @@ function vmMinhaConta(){
       portal.disabled=false; portal.textContent='Gerenciar assinatura · cancelar';
     }
   };
-  document.getElementById('vm-out').onclick=async()=>{
-    await vmdb.auth.signOut(); await vmRefreshPlan(); r.innerHTML=''; toast('Você saiu');
-  };
+  document.getElementById('vm-out').onclick = vmSair;
 }
 
 /* ================= definir nova senha =================
@@ -1025,7 +1084,7 @@ window.paywall = function(reason){
   const hash = new URLSearchParams((location.hash||'').replace(/^#/,''));
   const ehRecovery = hash.get('type')==='recovery';
 
-  try{ await vmCarregarSessao(); }
+  try{ await vmCarregarSessao(true); }
   catch(e){ console.warn('VIZIO Money · acesso:', e.message); }  // falha aberta
   vmChrome(); render();
 
@@ -1035,11 +1094,26 @@ window.paywall = function(reason){
 
   if(ehRecovery && VM.user){ vmDefinirSenha(false); }
 
-  vmdb.auth.onAuthStateChange(async (evt)=>{
-    if(evt==='SIGNED_IN' || evt==='SIGNED_OUT' || evt==='TOKEN_REFRESHED') await vmRefreshPlan();
-    if(evt==='SIGNED_IN'){ await vmNuvemPuxar(); await vmTentarConvite(); }
-    if(evt==='SIGNED_OUT'){ _vmPushLiberado=false; _vmUltimoPayload=null; _vmConfirmado=null; vmSyncChip('local'); }
-    if(evt==='PASSWORD_RECOVERY') vmDefinirSenha(false);
+  /* A biblioteca chama isto com a trava da sessão na mão: esperar aqui por
+     qualquer consulta dela trava tudo (sair não saía, e a sincronização parava
+     ao voltar para o app). Por isso o trabalho vai para depois, no setTimeout. */
+  vmdb.auth.onAuthStateChange((evt, sessao)=>{
+    if(evt==='SIGNED_OUT'){
+      const saiu = _vmSaindo;
+      if(S.dono) vmTrocarDoc(null);
+      VM.user = null; document.getElementById('overlayRoot').innerHTML='';
+      setTimeout(async ()=>{
+        await vmRefreshPlan(); vmSyncChip('local');
+        if(!saiu && !VM.user) toast('Sua sessão terminou. Entre de novo para ver seus dados.');
+      });
+    }
+    if(evt==='SIGNED_IN' || evt==='TOKEN_REFRESHED') setTimeout(async ()=>{
+      /* Voltar ao app também avisa SIGNED_IN: mesma pessoa e já lido, nada a fazer. */
+      if(sessao?.user?.id === VM.user?.id && _vmPushLiberado) return;
+      await vmRefreshPlan(); await vmNuvemPuxar();
+      if(evt==='SIGNED_IN') await vmTentarConvite();
+    });
+    if(evt==='PASSWORD_RECOVERY') setTimeout(()=> vmDefinirSenha(false));
   });
 
   await vmTentarConvite();   // já estava logado e abriu o link

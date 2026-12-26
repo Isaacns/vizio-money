@@ -2715,7 +2715,7 @@ function zerarTudo(){
   document.getElementById('zt-exp').onclick=exportData;
   document.getElementById('zt-nao').onclick=()=> r.innerHTML='';
   ok.onclick=()=>{
-    const novo=structuredClone(DEFAULTS); novo.current=new Date().getMonth();
+    const novo=structuredClone(DEFAULTS); novo.current=new Date().getMonth(); novo.dono=S.dono;
     Object.keys(S).forEach(k=>delete S[k]); Object.assign(S,novo);  /* muta, não reatribui */
     activeMonth=mesAtual(); view='month'; r.innerHTML=''; render();
     toast('Tudo zerado');
@@ -2746,10 +2746,10 @@ const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;
 function fmtDate(d){if(!d)return'—';const p=String(d).split('-');return p.length===3?`${p[2]}/${p[1]}`:d;}
 function today(m){return `${anoDe(m)}-${String(mesDoAno(m)+1).padStart(2,'0')}-01`;}
 
-function exportData(){const blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'});
+function exportData(){const blob=new Blob([JSON.stringify({...S,dono:undefined},null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`vizio-money-${new Date().getFullYear()}.json`;a.click();toast('Backup exportado');}
 function importData(e){const f=e.target.files[0];if(!f)return;const rd=new FileReader();
-  rd.onload=()=>{try{S=migrate(JSON.parse(rd.result));activeMonth=mesAtual();toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
+  rd.onload=()=>{try{const novo=migrate(JSON.parse(rd.result)); novo.dono=S.dono; if(!S.dono) novo.updatedAt=0; S=novo;activeMonth=mesAtual();toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
 
 function loadDemo(){
   const m=6; // Julho
@@ -2935,7 +2935,7 @@ render();
 
 <!-- Conta & assinatura (Supabase Auth + Stripe). Carrega depois do app. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="auth.js?v=1.3"></script>
+<script src="auth.js?v=1.4"></script>
 
 <!-- Tour guiado. Depois do auth.js: um tour precisa saber se a pessoa é nova. -->
 <script src="tour.js?v=2.3"></script>
