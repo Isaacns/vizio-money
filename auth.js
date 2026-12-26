@@ -80,6 +80,9 @@ async function vmRefreshPlan(){ await vmCarregarSessao(); vmChrome(); render(); 
    sincroniza quando voltar. Nunca travar o usuário fora do que é dele. */
 const VM_SYNC_DEBOUNCE = 2500;
 let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
+/* Envio que falhou e ainda não subiu: ocultar, sair ou recarregar tenta de novo. */
+let _vmFalhou = false;
+const vmTemEnvio = () => _vmSyncTimer || _vmFalhou;
 
 /* plan vem do gating (servidor) e updatedAt é metadado — nenhum dos dois viaja. */
 const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc; return resto; };
@@ -135,10 +138,12 @@ async function vmNuvemEmpurrar(){
       updated_at: new Date().toISOString()
     }, { onConflict:'user_id' });
     if(error) throw error;
+    _vmFalhou = false;
     vmSyncChip('ok');
   }catch(e){
     console.warn('VIZIO Money · sync ↑:', e.message);
     vmSyncChip('erro');
+    _vmFalhou = true;
     _vmUltimoPayload = null;   // não perde a mudança: tenta de novo no próximo save
   }
 }
@@ -177,6 +182,7 @@ async function vmNuvemPuxar(){
       S.updatedAt = tsNuvem;
       localStorage.setItem(KEY, JSON.stringify(S));
       _vmUltimoPayload = JSON.stringify(vmConteudo());
+      _vmFalhou = false;            // o que valia era o da nuvem: nada velho para reenviar
       _vmPushLiberado = true;
       vmSyncChip('ok');
       render();
@@ -381,7 +387,7 @@ function vmLigarPuxarAtualizar(){
     el.style.transform = 'translateX(-50%) translateY(58px)';
     /* Sobe o que estiver pendente ANTES de puxar — senão o pull adotaria a
        nuvem e apagaria o que você acabou de digitar aqui. */
-    if(_vmSyncTimer){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
+    if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
     await vmNuvemPuxar();
     toast(VM.user ? 'Atualizado ☁️' : 'Entre na conta para sincronizar');
     el.classList.remove('on','pronto','girando');
@@ -398,7 +404,7 @@ function vmLigarChipSync(){
   chip.onclick = async ()=>{
     if(!VM.user){ vmAccount(); return; }
     vmSyncChip('salvando');
-    if(_vmSyncTimer){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
+    if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
     await vmNuvemPuxar();
     toast('Atualizado ☁️');
   };
@@ -771,7 +777,7 @@ window.renderConta = function renderConta(){
   host.querySelector('#cfg-senha').onclick = ()=> vmDefinirSenha(true);
   host.querySelector('#cfg-sync').onclick  = async ()=>{ toast('Verificando…'); await vmRefreshPlan(); render(); };
   host.querySelector('#cfg-agora').onclick = async ()=>{
-    if(_vmSyncTimer){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
+    if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; await vmNuvemEmpurrar(); }
     await vmNuvemPuxar(); toast('Sincronizado ☁️');
   };
   host.querySelector('#cfg-export').onclick = ()=> exportData();
@@ -1027,7 +1033,7 @@ window.paywall = function(reason){
   vmdb.auth.onAuthStateChange(async (evt)=>{
     if(evt==='SIGNED_IN' || evt==='SIGNED_OUT' || evt==='TOKEN_REFRESHED') await vmRefreshPlan();
     if(evt==='SIGNED_IN'){ await vmNuvemPuxar(); await vmTentarConvite(); }
-    if(evt==='SIGNED_OUT'){ _vmPushLiberado=false; _vmUltimoPayload=null; vmSyncChip('local'); }
+    if(evt==='SIGNED_OUT'){ _vmPushLiberado=false; _vmUltimoPayload=null; _vmFalhou=false; vmSyncChip('local'); }
     if(evt==='PASSWORD_RECOVERY') vmDefinirSenha(false);
   });
 
@@ -1037,7 +1043,7 @@ window.paywall = function(reason){
      custar o último lançamento. Voltando: puxa antes que você toque em nada. */
   addEventListener('visibilitychange', ()=>{
     if(document.visibilityState==='hidden'){
-      if(_vmSyncTimer){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; vmNuvemEmpurrar(); }
+      if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; vmNuvemEmpurrar(); }
     } else {
       vmNuvemPuxarSeVelho().finally(virarMes);
     }
