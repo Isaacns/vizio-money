@@ -80,9 +80,11 @@ async function vmRefreshPlan(){ await vmCarregarSessao(); vmChrome(); render(); 
    sincroniza quando voltar. Nunca travar o usuário fora do que é dele. */
 const VM_SYNC_DEBOUNCE = 2500;
 let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
-/* Envio que falhou e ainda não subiu: ocultar, sair ou recarregar tenta de novo. */
-let _vmFalhou = false;
-const vmTemEnvio = () => _vmSyncTimer || _vmFalhou;
+/* Carimbo da última versão que a nuvem CONFIRMOU. Enquanto o daqui for outro, há
+   o que subir — na fila, no meio do caminho ou depois de falhar — e ocultar, sair
+   ou recarregar envia de novo. Igual: ocultar não reenvia cópia velha. */
+let _vmConfirmado = null;
+const vmTemEnvio = () => _vmSyncTimer || (_vmPushLiberado && S.updatedAt !== _vmConfirmado);
 
 /* plan vem do gating (servidor) e updatedAt é metadado — nenhum dos dois viaja. */
 const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc; return resto; };
@@ -127,23 +129,25 @@ function vmNuvemAgendar(){
 window.vmNuvemAgendar = vmNuvemAgendar;
 
 async function vmNuvemEmpurrar(){
-  _vmSyncTimer = null;   // já está subindo: ocultar a aba depois não reenvia cópia velha
+  _vmSyncTimer = null;
   if(!VM.user) return;
+  const uid = VM.user.id, ts = S.updatedAt || Date.now();
   try{
     const { error } = await vmdb.from('vm_dados').upsert({
-      user_id: VM.user.id,
+      user_id: uid,
       dados: vmPayload(),
-      client_ts: S.updatedAt || Date.now(),
+      client_ts: ts,
       device: (navigator.userAgent||'').slice(0,120),
       updated_at: new Date().toISOString()
     }, { onConflict:'user_id' });
     if(error) throw error;
-    _vmFalhou = false;
-    vmSyncChip('ok');
+    if(VM.user?.id !== uid) return;            // trocou de conta no meio do envio
+    _vmConfirmado = ts;                        // o último a chegar é o que ficou na nuvem
+    if(S.updatedAt === ts) vmSyncChip('ok');   // há mudança mais nova: o selo é dela
   }catch(e){
     console.warn('VIZIO Money · sync ↑:', e.message);
+    if(VM.user?.id !== uid || S.updatedAt === _vmConfirmado) return;   // o que vale já subiu
     vmSyncChip('erro');
-    _vmFalhou = true;
     _vmUltimoPayload = null;   // não perde a mudança: tenta de novo no próximo save
   }
 }
@@ -182,7 +186,7 @@ async function vmNuvemPuxar(){
       S.updatedAt = tsNuvem;
       localStorage.setItem(KEY, JSON.stringify(S));
       _vmUltimoPayload = JSON.stringify(vmConteudo());
-      _vmFalhou = false;            // o que valia era o da nuvem: nada velho para reenviar
+      _vmConfirmado = tsNuvem;      // o que valia era o da nuvem: nada velho para reenviar
       _vmPushLiberado = true;
       vmSyncChip('ok');
       render();
@@ -198,6 +202,7 @@ async function vmNuvemPuxar(){
       const nuvem = migrate({ ...structuredClone(DEFAULTS), ...data.dados });
       if(vmCanon(vmConteudo(nuvem)) !== vmCanon(vmConteudo())){ _vmUltimoPayload = null; vmNuvemAgendar(); return; }
       _vmUltimoPayload = JSON.stringify(vmConteudo());
+      _vmConfirmado = S.updatedAt;
       vmSyncChip('ok');
     }
   }catch(e){
@@ -1033,7 +1038,7 @@ window.paywall = function(reason){
   vmdb.auth.onAuthStateChange(async (evt)=>{
     if(evt==='SIGNED_IN' || evt==='SIGNED_OUT' || evt==='TOKEN_REFRESHED') await vmRefreshPlan();
     if(evt==='SIGNED_IN'){ await vmNuvemPuxar(); await vmTentarConvite(); }
-    if(evt==='SIGNED_OUT'){ _vmPushLiberado=false; _vmUltimoPayload=null; _vmFalhou=false; vmSyncChip('local'); }
+    if(evt==='SIGNED_OUT'){ _vmPushLiberado=false; _vmUltimoPayload=null; _vmConfirmado=null; vmSyncChip('local'); }
     if(evt==='PASSWORD_RECOVERY') vmDefinirSenha(false);
   });
 
@@ -1043,7 +1048,10 @@ window.paywall = function(reason){
      custar o último lançamento. Voltando: puxa antes que você toque em nada. */
   addEventListener('visibilitychange', ()=>{
     if(document.visibilityState==='hidden'){
-      if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; vmNuvemEmpurrar(); }
+      const enviar = ()=>{ if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; vmNuvemEmpurrar(); } };
+      /* A última leitura falhou: lê antes, senão o que foi lançado depois dela
+         ficaria só aqui e perderia para o próximo aparelho que lançasse. */
+      if(vmTemEnvio() || _vmPushLiberado) enviar(); else vmNuvemPuxar().then(enviar);
     } else {
       vmNuvemPuxarSeVelho().finally(virarMes);
     }
