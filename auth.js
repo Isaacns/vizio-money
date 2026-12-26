@@ -134,6 +134,15 @@ function vmGuardarDoc(){
   if(+(S.updatedAt||0) >= +(vmLerDoc(k)?.updatedAt||0)) localStorage.setItem(k, JSON.stringify(S));
 }
 
+/* Apagaram a conta em outra aba: o aviso de saída pode chegar aqui antes da marca
+   VM_APAGADA, e esta aba já ter guardado a cópia. Quando a marca chega, limpa. */
+function vmLimparApagada(){
+  const uid = localStorage.getItem(VM_APAGADA);
+  if(uid) localStorage.removeItem(vmChaveGuardada(uid));
+}
+addEventListener('storage', e=>{ if(e.key === VM_APAGADA) vmLimparApagada(); });
+vmLimparApagada();
+
 function vmTrocarDoc(uid){
   const de = S.dono;
   vmGuardarDoc();
@@ -250,7 +259,7 @@ function vmSemDono(uid, nuvem, tsNuvem){
         : `Há ${lanc(n,' feito',' feitos')} neste aparelho sem entrar numa conta. Se ${n===1?'é seu':'são seus'}, eu somo à sua conta sem mexer no que já está nela.${
             temSaldo ? ' O saldo inicial digitado sem conta fica de fora.' : ''} Se outra pessoa usa este aparelho, responda que não.`}</p>
       <button class="btn ${copia ? 'btn-ghost' : 'btn-money'}" id="sd-sim" style="width:100%">${copia ? 'Usar a cópia deste aparelho' : n===1 ? 'É meu, somar à minha conta' : 'São meus, somar à minha conta'}</button>
-      <button class="btn btn-ghost" id="sd-nao" style="width:100%;margin-top:8px">${copia ? 'Ficar com a nuvem' : n===1 ? 'Não é meu' : 'Não são meus'}</button>
+      <button class="btn btn-ghost" id="sd-nao"${copia ? ' data-foco' : ''} style="width:100%;margin-top:8px">${copia ? 'Ficar com a nuvem' : n===1 ? 'Não é meu' : 'Não são meus'}</button>
       <button class="linklike" id="sd-depois" style="padding:12px">Decidir depois</button>
     </div></div>`;
     /* outra aba pode já ter respondido, ou a conta mudou com a pergunta aberta:

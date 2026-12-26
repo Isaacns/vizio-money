@@ -2851,7 +2851,7 @@ document.getElementById('fab').onclick=()=> abrirNovo();
     if(on){
       if(!quemAbriu) quemAbriu = document.activeElement;
       /* leva o foco para dentro: sem isso o teclado continua lá atrás */
-      const alvo = raiz.querySelector('input:not([type=hidden]), button, [tabindex]');
+      const alvo = raiz.querySelector('[data-foco]') || raiz.querySelector('input:not([type=hidden]), button, [tabindex]');
       if(alvo && !raiz.contains(document.activeElement)) setTimeout(()=>alvo.focus({preventScroll:true}),60);
     } else if(quemAbriu){
       /* devolve o foco ao botão que abriu — senão o teclado volta para o topo */
@@ -2935,7 +2935,7 @@ render();
 
 <!-- Conta & assinatura (Supabase Auth + Stripe). Carrega depois do app. -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-<script src="auth.js?v=1.4"></script>
+<script src="auth.js?v=1.5"></script>
 
 <!-- Tour guiado. Depois do auth.js: um tour precisa saber se a pessoa é nova. -->
 <script src="tour.js?v=2.3"></script>
