@@ -793,7 +793,7 @@ const DEFAULTS = {
   months:{}, /* m -> {opening:null, incomes:[], investments:[], expenses:[]}
                 m é contínuo a partir de janeiro de `year`: 0 = jan/2026,
                 11 = dez/2026, 12 = jan/2027… A virada do ano não converte nada. */
-  purchases:[], /* parceladas globais: {id,cat,desc,card,value,parcelas,start,data}
+  purchases:[], /* parceladas globais: {id,cat,desc,card,value,parcelas,start,data,mc}
                    start = mês de USO/competência (contínuo) = mesDaFatura − 1.
                    O débito sai do caixa em start+1 (o vencimento) — ver faturaCard. */
   hourlyWage:null, /* R$/hora p/ custo de oportunidade; null = estimado da renda */
@@ -830,6 +830,7 @@ function migrate(r){
      saber quando cada coisa entrou. */
   if(!Array.isArray(r.dividas)) r.dividas=[];
   if(!Array.isArray(r.metas))   r.metas=[];
+  r.year = +r.year || DEFAULTS.year;
   /* v3 -> v4: off-by-one do parcelamento (auditoria 23/07, achado M1).
      `start` era gravado como o mês de VENCIMENTO (mesDaFatura), mas o engine
      o lê como mês de USO/competência — toda parcela saía do caixa um mês
@@ -849,8 +850,22 @@ function migrate(r){
       const melhor = +((c && c.melhor) || 1);
       let mf = mesAbs(d, +r.year) + 1;            // vencimento (regra de mesDaFatura)
       if(melhor > 1 && d.getDate() >= melhor) mf += 1;
-      p.start = mf - 1;
+      p.start = mf - 1; p.mc = 1;
     }
+  }
+  /* Mês contínuo: a versão anterior prendia `start` em dezembro e ignorava o
+     ano da data. Acerta uma vez (p.mc) só o que cai de dez/2026 em diante; o
+     que já aconteceu em 2026 não se reescreve sozinho. */
+  for(const p of (Array.isArray(r.purchases)?r.purchases:[])){
+    if(!p || p.mc || !p.data) continue;
+    const d = new Date(p.data+'T12:00:00');
+    const mes = isNaN(d) ? -1 : mesAbs(d, r.year);
+    if(mes < 0) continue;
+    if(mes >= 11 && p.start < 12){
+      const melhor = +((r.cards||[]).find(x=>x && x.nome===p.card)?.melhor || 1);
+      p.start = mes + (melhor > 1 && d.getDate() >= melhor ? 1 : 0);
+    }
+    p.mc = 1;
   }
   r.version = 4;
   return r;
@@ -942,7 +957,8 @@ const usoCartaoTotal = m => S.cards.reduce((s,c)=>s+cardSpend(c.nome,m),0);
 
 /* FATURA A PAGAR em m: por competência, é o uso do mês ANTERIOR.
    Por isso o que você lança hoje nunca aparece aqui — aparece no Uso. */
-const faturaCard   = (card,m) => m<=0?0:cardSpend(card,m-1);
+/* Antes do primeiro mês só existem parcelas de compras do ano anterior. */
+const faturaCard   = (card,m) => m<0 ? 0 : m===0 ? installmentItems(-1).reduce((s,e)=>s+(e.card===card?e.value:0),0) : cardSpend(card,m-1);
 const faturasTotal = m => S.cards.reduce((s,c)=>s+faturaCard(c.nome,m),0);
 
 /* Mês "vazio" não deve herdar saldo na visão anual: dá falsa sensação de caixa. */
@@ -1246,12 +1262,14 @@ const NAV = [
 const NAV_VIEW = { mes:'month', cartoes:'cartoes', dividas:'dividas', orcamento:'orcamento',
                    invest:'invest', ano:'year', base:'base' };
 function irPara(id){
-  view = NAV_VIEW[id] || 'month'; anoVisto = null;
+  view = NAV_VIEW[id] || 'month';
   window.scrollTo({top:0,behavior:'smooth'});
   render();
 }
 
+let _viewAnt = view;
 function render(){
+  if(view!==_viewAnt){ anoVisto=null; _viewAnt=view; }   // sair da tela volta ao ano do mês ativo
   renderNav();
   renderStrip();
   /* A faixa de meses só faz sentido dentro do Mês. Nas outras visões some. */
@@ -1701,7 +1719,7 @@ function abrirNovo(tipo){
          Gravar sem o −1 fazia a parcela sair um mês tarde (fix M1, 23/07). */
       const start=mesDaFatura(data,card)-1;
       S.purchases.push({id:uid(),desc,cat:document.getElementById('nv-cat').value,
-        card,value:val,parcelas:n,start,data});
+        card,value:val,parcelas:n,start,data,mc:1});
     }
     r.innerHTML=''; view='month'; render();
     toast(tipo==='parc'?'Parcelas espalhadas ✨':'Lançado');
@@ -2264,7 +2282,7 @@ function parceladasCard(m){
     if(!de||!(v>0)||!(n>0))return toast('Preencha descrição, valor da parcela e nº de parcelas');
     /* automático pela melhor data; competência = vencimento − 1 (fix M1, 23/07) */
     const dia=data||today(m), start=mesDaFatura(dia, card)-1;
-    S.purchases.push({id:uid(),desc:de,cat,card,value:v,parcelas:n,start,data:dia});
+    S.purchases.push({id:uid(),desc:de,cat,card,value:v,parcelas:n,start,data:dia,mc:1});
     toast(`${n}x a partir de ${mesAbrev(start+1)} ✨`); render();
   };
   return c;
@@ -2325,7 +2343,7 @@ function budgetCard(m){
    De propósito não mostra nada do mês corrente: isso é o Uso (módulo 2). */
 function cardsCard(m){
   const c=document.createElement('div'); c.className='card'; c.id='cardFatura';
-  const ref = m>0 ? mesNome(m-1) : '—';
+  const ref = mesNome(m-1);
   const rows=S.cards.map(cd=>{
     const f=faturaCard(cd.nome,m);
     return `<tr><td><b>${esc(cd.nome)}</b><div class="budmeta">vence dia ${cd.venc||10}</div></td>
@@ -2759,15 +2777,19 @@ function loadDemo(){
   activeMonth=6; view='month'; toast('Exemplo de Julho carregado ✨'); render();
 }
 
-/* App aberto na virada: quem estava no mês corrente vai para o novo. Não mexe
-   com janela aberta nem com texto pela metade. */
+/* App aberto na virada: quem estava no mês corrente vai para o novo. Quem
+   chama é o auth.js, DEPOIS de puxar a nuvem: redesenhar antes faria a cópia
+   velha deste aparelho parecer a mais nova. Com janela aberta ou formulário
+   pela metade não troca — tenta de novo na próxima volta. */
 let _mesVisto = mesAtual();
-document.addEventListener('visibilitychange', ()=>{
+function virarMes(){
   const h=mesAtual();
-  if(document.hidden || h===_mesVisto || document.getElementById('overlayRoot').innerHTML) return;
+  if(h===_mesVisto || document.getElementById('overlayRoot').innerHTML) return;
+  const campos=[...document.querySelectorAll('.wrap input, .wrap textarea')];
+  if(campos.some(e=> e===document.activeElement || (e.offsetParent && e.value!==e.defaultValue))) return;
   const segue = activeMonth===_mesVisto; _mesVisto=h;
-  if(segue){ activeMonth=h; if(!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'')) render(); }
-});
+  if(segue){ activeMonth=h; render(); }
+}
 
 /* topbar buttons */
 document.getElementById('btnBase').onclick=()=>{view=view==='base'?'month':'base';render();};

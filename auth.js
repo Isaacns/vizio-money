@@ -82,7 +82,12 @@ const VM_SYNC_DEBOUNCE = 2500;
 let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
 
 /* plan vem do gating (servidor) e updatedAt é metadado — nenhum dos dois viaja. */
-const vmPayload = () => { const { plan, updatedAt, ...resto } = S; return resto; };
+/* Mês vazio também não: ele nasce só de olhar a tela, e olhar não é mudança de
+   dado — contaria como alteração e poria uma cópia velha por cima da nuvem. */
+const vmMesVazio = x => !!x && x.opening===null && ['incomes','investments','expenses'].every(k=>x[k]?.length===0);
+const vmPayload = () => { const { plan, updatedAt, ...resto } = S;
+  resto.months = Object.fromEntries(Object.entries(S.months).filter(([,x])=>!vmMesVazio(x)));
+  return resto; };
 
 function vmSyncChip(estado){
   const el = document.getElementById('syncChip'); if(!el) return;
@@ -174,7 +179,12 @@ async function vmNuvemPuxar(){
 
     _vmPushLiberado = true;
     if(!data || tsLocal > tsNuvem){ _vmUltimoPayload = null; vmNuvemAgendar(); }
-    else vmSyncChip('ok');
+    else {
+      /* Iguais: este é o ponto de partida. Sem anotar, a primeira troca de tela
+         subiria a cópia daqui por cima do que outro aparelho lançou depois. */
+      _vmUltimoPayload = JSON.stringify(vmPayload());
+      vmSyncChip('ok');
+    }
   }catch(e){
     console.warn('VIZIO Money · sync ↓:', e.message);
     vmSyncChip('erro');
@@ -1020,7 +1030,7 @@ window.paywall = function(reason){
     if(document.visibilityState==='hidden'){
       if(_vmSyncTimer){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null; vmNuvemEmpurrar(); }
     } else {
-      vmNuvemPuxarSeVelho();
+      vmNuvemPuxarSeVelho().finally(virarMes);
     }
   });
   addEventListener('online', ()=> vmNuvemPuxarSeVelho(0));
