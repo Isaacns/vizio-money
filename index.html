@@ -217,6 +217,7 @@ tr:last-child td{border-bottom:none}
 
 /* Mês sem lançamento no gráfico */
 .chart .c.vazio{opacity:.3}
+.f-nome{width:100%;min-width:110px;padding:6px 8px;border:1px solid var(--line2);border-radius:7px;background:var(--coal);color:var(--ink);font-size:14px;font-weight:700}
 .f-mini{width:62px;padding:6px 8px;border:1px solid var(--line2);border-radius:7px;background:var(--coal);color:var(--ink);font-size:14px}
 tfoot td{border-top:1px solid var(--line2);padding-top:9px}
 
@@ -539,6 +540,8 @@ tfoot td{border-top:1px solid var(--line2);padding-top:9px}
   .addrow{gap:9px}
   .addrow input,.addrow select{flex:1 1 100%;width:100%;min-width:0}
   .addrow .f-desc,.addrow .f-num,.addrow .f-sel,.addrow .f-sm{flex:1 1 100%;width:100%}
+  .f-nome{font-size:16px;min-height:44px;margin-bottom:4px}
+  .card td[data-l]::before{content:attr(data-l);display:inline-block;width:104px;font-size:12px;color:var(--s500)}
   .addrow .btn{width:100%}
   /* data + valor dividem a linha: são curtos e ficam bem em dupla */
   .addrow input[type=date]{flex:1 1 calc(50% - 5px);width:auto}
@@ -1328,16 +1331,34 @@ const CHAT_VERBOS = {
 const CHAT_QUANDO = {
   hoje:0, 'ontem':1, 'anteontem':2
 };
-/* "no pix", "no crédito", "no C6" — o cartão vem do cadastro do usuário. */
 /* sem acento dos dois lados: "cartao azul" casa com o cartão "Cartão Azul". */
 const semAcento = x => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+/* "no pix", "no crédito", "no C6" — o cartão vem do cadastro do usuário.
+   Citar um cartão não é pagar com ele: em "seguro Itaú no pix" quem paga é o
+   pix. Vale o meio que vem com "no/na/pelo/com". Se os dois vêm marcados
+   ("50 no cartão e 30 no pix"), ou nenhum, `duvida` faz a tela perguntar. */
 function chatPagamento(t){
-  const ts=semAcento(t);
-  for(const c of cardNames()) if(new RegExp(`\\b${semAcento(c.toLowerCase()).replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}\\b`).test(ts)) return c;
-  if(/\bcr[eé]dito\b|\bcart[aã]o\b/.test(t)) return cardNames()[0] || 'Pix';
-  if(/\bd[eé]bito\b/.test(t)) return 'Débito';
-  if(/\bpix\b|\bdinheiro\b|\bespecie\b|\bespécie\b/.test(t)) return 'Pix';
-  return null;
+  const marca = '\\b(?:no|na|em|pelo|pela|via|por|com) (?:o |a |meu |minha )?';
+  let ts = semAcento(t).replace(/\s+/g,' '), cartao=null, noCartao=false;
+  for(const c of cardNames()){
+    const nome = semAcento(c.toLowerCase()).replace(/\s+/g,' ').trim().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    if(!nome || !new RegExp(`\\b${nome}\\b`).test(ts)) continue;
+    cartao = c;
+    noCartao = new RegExp(`${marca}(?:cartao |credito )?(?:do |da )?${nome}\\b`).test(ts);
+    ts = ts.replace(new RegExp(`\\b${nome}\\b`,'g'),' cartao ');   // "Inter Pix" é o cartão, não o pix
+    break;
+  }
+  ts = ts.replace(/\bcartao (?:de |no )?debito\b/g,' no debito ').replace(/\s+/g,' ');
+  if(!cartao && /\bcredito\b|\bcartao\b/.test(ts)){
+    cartao = cardNames()[0] || 'Pix';
+    noCartao = new RegExp(`${marca}(?:credito|cartao)\\b`).test(ts);
+  }
+  const vista = /\bdebito\b/.test(ts) ? 'Débito' : /\bpix\b|\bdinheiro\b|\bespecie\b/.test(ts) ? 'Pix' : null;
+  if(!vista)  return cartao && { pay:cartao };
+  if(!cartao) return { pay:vista };
+  const naVista = new RegExp(`${marca}(?:debito|pix|dinheiro|especie)\\b`).test(ts);
+  if(naVista !== noCartao) return { pay: naVista ? vista : cartao };
+  return { pay:vista, duvida:true };
 }
 function chatCategoria(t){
   /* casa com as categorias que o PRÓPRIO usuário cadastrou — nada de lista
@@ -1410,7 +1431,8 @@ function chatInterpretar(txt, mesRef){
      E é um valor. Sem tirar, "comprei 99 de roupa" virava Uber — toda compra
      de exatamente R$ 99 seria categorizada errado, em silêncio. */
   const semValor = t.replace(mv[0], ' ');
-  const pay = tipo==='out' ? (chatPagamento(semValor) || 'Pix') : null;
+  const pg  = tipo==='out' ? chatPagamento(semValor) : null;
+  const pay = tipo==='out' ? (pg?.pay || 'Pix') : null;
   const ct  = tipo==='out' ? chatCategoria(semValor) : null;
 
   /* 5. DESCRIÇÃO — tira valor, verbo, data e forma de pagamento; o que sobra
@@ -1437,6 +1459,7 @@ function chatInterpretar(txt, mesRef){
   if(ct?.forte || tipo!=='out') conf += 0.15;
   if(temData) conf += 0.1;
   if(desc.length>2 && desc!==ct?.cat) conf += 0.1;
+  if(pg?.duvida) conf = Math.min(conf, 0.5);   // dois meios de pagamento: pergunta
 
   return { tipo, valor, desc, cat:ct?.cat, pay, data:iso, conf:Math.min(1,conf), temVerbo };
 }
@@ -2410,6 +2433,27 @@ function renderInvest(){
   host.appendChild(ext);
 }
 
+/* Por que um nome de cartão não serve (null = serve). "Pix" e "Débito" ficam
+   de fora: um cartão com esse nome transformaria gasto à vista em fatura. */
+function cartaoNomeRecusa(n, i=-1){
+  const k = x => semAcento(x).toLowerCase().replace(/\s+/g,' ').trim();
+  if(!k(n)) return 'Dê um nome ao cartão';
+  if(S.payments.some(p=>k(p)===k(n))) return 'Esse nome já é de pagamento à vista';
+  if(S.cards.some((c,j)=>j!==i && k(c.nome)===k(n))) return 'Já existe um cartão com esse nome';
+  return null;
+}
+/* O lançamento guarda o NOME do cartão: trocar só o cadastro soltaria as
+   compras da fatura. Por isso gastos e parcelas vão junto, no ano inteiro. */
+function renomearCartao(i, novo){
+  const c=S.cards[i], antigo=c.nome;
+  const gastos=Object.values(S.months).flatMap(mm=>mm.expenses||[]);
+  const soltas=gastos.filter(e=>e.pay===novo).length + S.purchases.filter(p=>p.card===novo).length;
+  const ge=gastos.filter(e=>e.pay===antigo), pa=S.purchases.filter(p=>p.card===antigo);
+  const por=n=>{ c.nome=n; ge.forEach(e=>e.pay=n); pa.forEach(p=>p.card=n); };
+  por(novo); render();
+  toastDesfazer(`${antigo} agora é ${novo}`+(soltas?` · ${soltas} compra(s) antiga(s) com esse nome voltaram para a fatura`:''), ()=>por(antigo));
+}
+
 /* ---------- VIEW BASE ---------- */
 function renderBase(){
   const host=document.getElementById('viewBase'); host.innerHTML='';
@@ -2436,9 +2480,9 @@ function renderBase(){
   cc.innerHTML=`<h3>💳 Cartões <span class="sub">vencimento e melhor data</span></h3>
     <table><thead><tr><th>Cartão</th><th>Vence dia</th><th>Melhor compra</th><th></th></tr></thead><tbody>
     ${S.cards.map((c,i)=>`<tr>
-      <td><b>${esc(c.nome)}</b></td>
-      <td><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-venc="${i}" value="${c.venc||10}"></td>
-      <td><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-melhor="${i}" value="${c.melhor||1}"></td>
+      <td><input class="f-nome" data-nome="${i}" value="${esc(c.nome)}" maxlength="30" autocomplete="off" aria-label="Nome do cartão"></td>
+      <td data-l="Vence dia"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-venc="${i}" value="${c.venc||10}"></td>
+      <td data-l="Melhor compra"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-melhor="${i}" value="${c.melhor||1}"></td>
       <td><button class="rowdel" data-c="${esc(c.nome)}">✕</button></td></tr>`).join('')}
     </tbody></table>
      <div class="addrow">
@@ -2447,15 +2491,21 @@ function renderBase(){
        <input class="f-sm num" id="c-melhor" type="number" inputmode="numeric" min="1" max="31" placeholder="melhor">
        <button class="btn btn-sm" id="c-add">Adicionar</button>
      </div>
+     <div class="budmeta" style="margin-top:8px">Toque no nome para trocar: as compras já lançadas vão junto.</div>
      <div class="budmeta" style="margin-top:8px">A <b>melhor data de compra</b> é o dia seguinte ao fechamento — comprar nela dá o prazo máximo. O app usa isso para saber em que mês cada parcela cai.</div>
      ${cardsLimited()?`<div class="budmeta" style="margin-top:6px">Free: até 2 cartões. <a href="#" onclick="paywall();return false" style="color:var(--brand-2)">Vire Pro</a> para ilimitado.</div>`:''}`;
   cc.querySelectorAll('.rowdel').forEach(b=>b.onclick=()=>{S.cards=S.cards.filter(x=>x.nome!==b.dataset.c);render()});
+  cc.querySelectorAll('[data-nome]').forEach(inp=>inp.onchange=()=>{
+    const i=+inp.dataset.nome, n=inp.value.replace(/\s+/g,' ').trim(), nao=cartaoNomeRecusa(n,i);
+    if(nao || n===S.cards[i].nome){ inp.value=S.cards[i].nome; if(nao) toast(nao); return; }
+    renomearCartao(i,n);
+  });
   cc.querySelectorAll('[data-venc]').forEach(inp=>inp.onchange=()=>{S.cards[+inp.dataset.venc].venc=+inp.value||10;save();toast('Vencimento atualizado')});
   cc.querySelectorAll('[data-melhor]').forEach(inp=>inp.onchange=()=>{S.cards[+inp.dataset.melhor].melhor=+inp.value||1;save();toast('Melhor data atualizada')});
   cc.querySelector('#c-add').onclick=()=>{
-    const n=cc.querySelector('#c-name').value.trim(); if(!n)return toast('Dê um nome ao cartão');
+    const n=cc.querySelector('#c-name').value.replace(/\s+/g,' ').trim(), nao=cartaoNomeRecusa(n); if(!n)return toast(nao);
     if(cardsLimited()&&S.cards.length>=2)return paywall('Cartões ilimitados são Pro');
-    if(cardNames().includes(n))return toast('Já existe um cartão com esse nome');
+    if(nao)return toast(nao);
     S.cards.push({nome:n, venc:+cc.querySelector('#c-venc').value||10, melhor:+cc.querySelector('#c-melhor').value||1});
     toast('Cartão adicionado'); render();
   };
