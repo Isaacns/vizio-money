@@ -269,7 +269,14 @@ tfoot td{border-top:1px solid var(--line2);padding-top:9px}
    não recebia dedo nem mouse, e o toque acionava o que estava embaixo. */
 .toast.show button{pointer-events:auto}
 .toast.show:has(.toast-undo){pointer-events:auto}
-.toast-undo{overflow-wrap:anywhere}
+.toast:has(.toast-undo){width:max-content;max-width:calc(100vw - 32px);overflow-wrap:anywhere}
+.toast-undo > span{min-width:0}
+/* com Desfazer o aviso segura o toque: sobe para não tapar navegação nem conversa */
+@media(max-width:820px){
+  .toast:has(.toast-undo){bottom:calc(76px + env(safe-area-inset-bottom))}
+  body:has(.chatbar:not(.hide)) .toast:has(.toast-undo){bottom:calc(142px + env(safe-area-inset-bottom))}
+}
+@media(min-width:821px){ body:has(.chatbar:not(.hide)) .toast:has(.toast-undo){bottom:88px} }
 
 .foot{max-width:1080px;margin:24px auto 0;padding:0 18px;color:var(--s400);font-size:11px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .section-title{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--s500);margin:26px 0 10px}
@@ -1510,10 +1517,10 @@ function chatEnviar(){
   /* Toast conta o que ENTENDEU e deixa desfazer. Se interpretou torto, a
      pessoa vê na hora e volta atrás — sem precisar caçar o lançamento. */
   const arr = r.tipo==='in' ? month(m).incomes : r.tipo==='out' ? month(m).expenses : month(m).investments;
-  const ondeEsta = arr.length-1;
+  const novo = arr[arr.length-1];
   const rotulo = r.tipo==='in' ? 'Entrada' : r.tipo==='out' ? `${r.cat} · ${r.pay}`
                : r.tipo==='ap' ? 'Guardado' : 'Resgate';
-  toastDesfazer(`${r.desc} · ${BRL(r.valor)} · ${rotulo}`, ()=> arr.splice(ondeEsta,1));
+  toastDesfazer(`${r.desc} · ${BRL(r.valor)} · ${rotulo}`, ()=>{ const k=arr.indexOf(novo); if(k>=0) arr.splice(k,1); });
 }
 
 /* Confiança baixa: abre o formulário JÁ PREENCHIDO com o palpite. A pessoa
