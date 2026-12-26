@@ -334,7 +334,7 @@ tfoot td{border-top:1px solid var(--line2);padding-top:9px}
 .mes-nav:hover{background:var(--s100);color:var(--warm)}
 .mes-nav:disabled{opacity:.25;cursor:default}
 .mes-nome{border:none;background:transparent;color:var(--warm);font-family:var(--font-display);
-  font-weight:700;font-size:15px;letter-spacing:-.01em;padding:8px 12px;border-radius:10px;
+  font-weight:700;font-size:15px;letter-spacing:-.01em;padding:8px 12px;border-radius:10px;white-space:nowrap;
   cursor:pointer;display:flex;align-items:center;gap:6px;min-height:44px}
 .mes-nome:hover{background:var(--s100)}
 .mes-nome .lk{font-size:10px}
@@ -773,7 +773,7 @@ function vmLigarMascaras(root=document){
 function vmOpeningTag(m,mm){
   if(mm.opening!==null&&mm.opening!=='') return 'ajustado por você';
   if(m===0) return 'comece por aqui';
-  return mesEncerrado(m-1) ? `herdado de ${MABBR[m-1]}` : `${MABBR[m-1]} ainda em curso`;
+  return mesEncerrado(m-1) ? `herdado de ${mesAbrev(m-1)}` : `${mesAbrev(m-1)} ainda em curso`;
 }
 const MONTHS = ['Janeiro','Fevereiro','Março','Abril','Maio','Junho','Julho','Agosto','Setembro','Outubro','Novembro','Dezembro'];
 const MABBR  = ['JAN','FEV','MAR','ABR','MAI','JUN','JUL','AGO','SET','OUT','NOV','DEZ'];
@@ -790,9 +790,11 @@ const DEFAULTS = {
   categories:['Moradia','Apartamento','Assinaturas','Saúde','Alimentação','Lazer','Uber','Beleza','Roupas','Presentes','Essencial','Contas de Casa','Educação','Lanches','Imprevistos','Outros'],
   payments:['Pix','Débito'], /* + cartões (crédito) são adicionados dinamicamente */
   budgets:{Moradia:200,Apartamento:1500,Assinaturas:80,'Saúde':150,'Alimentação':800,Lazer:200,Uber:100,Beleza:80,Roupas:150,Presentes:80,Essencial:400,'Contas de Casa':300,'Educação':150,Lanches:100,Imprevistos:200,Outros:100},
-  months:{}, /* m -> {opening:null, incomes:[], investments:[], expenses:[]} */
+  months:{}, /* m -> {opening:null, incomes:[], investments:[], expenses:[]}
+                m é contínuo a partir de janeiro de `year`: 0 = jan/2026,
+                11 = dez/2026, 12 = jan/2027… A virada do ano não converte nada. */
   purchases:[], /* parceladas globais: {id,cat,desc,card,value,parcelas,start,data}
-                   start = mês de USO/competência (0-11) = mesDaFatura − 1.
+                   start = mês de USO/competência (contínuo) = mesDaFatura − 1.
                    O débito sai do caixa em start+1 (o vencimento) — ver faturaCard. */
   hourlyWage:null, /* R$/hora p/ custo de oportunidade; null = estimado da renda */
   /* "quanto eu ganho, quanto eu gasto e quanto eu DEVO" — o terceiro faltava.
@@ -804,6 +806,10 @@ const DEFAULTS = {
   metas:[],
   updatedAt:0      /* carimbo do cliente — decide quem vence no sync (last-write-wins) */
 };
+
+/* `current` fica no documento só para aparelhos com versão antiga; o mês de
+   verdade é sempre calculado do relógio (mesAtual). */
+const mesAbs = (d, ano) => (d.getFullYear()-ano)*12 + d.getMonth();
 
 let S = load();
 function load(){ try{const r=JSON.parse(localStorage.getItem(KEY)); if(r&&r.version) return migrate(r);}catch(e){} return structuredClone(DEFAULTS); }
@@ -841,9 +847,9 @@ function migrate(r){
       if(isNaN(d)) continue;
       const c = (r.cards||[]).find(x=>x && x.nome===p.card);
       const melhor = +((c && c.melhor) || 1);
-      let mf = d.getMonth() + 1;                  // vencimento (regra de mesDaFatura)
+      let mf = mesAbs(d, +r.year) + 1;            // vencimento (regra de mesDaFatura)
       if(melhor > 1 && d.getDate() >= melhor) mf += 1;
-      p.start = Math.max(0, Math.min(11, mf - 1));
+      p.start = mf - 1;
     }
   }
   r.version = 4;
@@ -857,6 +863,27 @@ function save(){
   if(window.vmNuvemAgendar) window.vmNuvemAgendar();
 }
 function month(m){ if(!S.months[m]) S.months[m]={opening:null,incomes:[],investments:[],expenses:[]}; return S.months[m]; }
+/* Lançou à mão neste mês? (não cria o mês só por perguntar) */
+const mesLancado = m => { const x=S.months[m]; return !!x && (x.incomes.length>0 || x.expenses.length>0 || x.investments.length>0); };
+
+/* ---------- MÊS CONTÍNUO <-> ano e nome ---------- */
+const mesAtual  = () => mesAbs(new Date(), S.year);
+const anoIdx    = m => Math.floor(m/12);              // 0 = primeiro ano do documento
+const anoDe     = m => S.year + anoIdx(m);
+const mesDoAno  = m => ((m%12)+12)%12;
+const mesesDo   = a => [...Array(12)].map((_,i)=>a*12+i);
+const outroAno  = m => anoDe(m)!==new Date().getFullYear();
+/* O ano só aparece quando não é o corrente: "Janeiro" hoje, "Janeiro de 2027" em dezembro. */
+const mesNome   = m => MONTHS[mesDoAno(m)] + (outroAno(m) ? ` de ${anoDe(m)}` : '');
+const mesAbrev  = m => MABBR[mesDoAno(m)] + (outroAno(m) ? '/'+String(anoDe(m)).slice(-2) : '');
+/* Até onde dá para navegar: o ano que vem inteiro, ou o último ano com parcela
+   ou lançamento (no máximo 5 à frente, para data digitada errada não abrir 2099). */
+function ultimoAno(){
+  const base=anoIdx(mesAtual())+1;
+  const fim=Math.max(0, ...S.purchases.map(p=>p.start+ +p.parcelas), ...Object.keys(S.months).map(Number).filter(mesLancado));
+  return Math.max(base, Math.min(base+4, anoIdx(fim)));
+}
+const isoLocal = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const cardNames   = () => S.cards.map(c=>c.nome);
 const getCard     = n  => S.cards.find(c=>c.nome===n);
 const creditMethods = () => cardNames();
@@ -871,10 +898,10 @@ const isCredit    = pay => cardNames().includes(pay);
    ATENÇÃO: devolve o mês de VENCIMENTO. Quem grava `start` (competência/uso)
    precisa subtrair 1 — gravar sem o −1 foi o off-by-one M1 (23/07). */
 function mesDaFatura(dataISO, cardNome){
-  const d = new Date((dataISO||today(S.current))+'T12:00:00');
-  if(isNaN(d)) return S.current+1;
+  const d = new Date((dataISO||today(mesAtual()))+'T12:00:00');
+  if(isNaN(d)) return mesAtual()+1;
   const melhor = +(getCard(cardNome)?.melhor || 1);
-  let m = d.getMonth() + 1;                    // fatura seguinte à compra
+  let m = mesAbs(d, S.year) + 1;               // fatura seguinte à compra
   if(melhor > 1 && d.getDate() >= melhor) m += 1;
   return m;
 }
@@ -932,10 +959,7 @@ const cashOut = m => nonCreditOut(m) + faturasTotal(m); // o que sai da conta no
    de um caixa que não existe, e é justamente aí que a pessoa decide gastar.
    Saldo herdado é fato consumado, não previsão. */
 function mesEncerrado(m){
-  const hoje = new Date();
-  if(S.year < hoje.getFullYear()) return true;    // ano passado: tudo fechado
-  if(S.year > hoje.getFullYear()) return false;   // ano futuro: nada fechado
-  return m < hoje.getMonth();                     // ano corrente: só os já vencidos
+  return m < mesAtual();
 }
 function effOpening(m){
   const mm=month(m);
@@ -947,8 +971,8 @@ function effOpening(m){
 /* investTotal já é líquido: aporte sai, resgate volta (fica negativo e soma). */
 function saldoFinal(m){ return effOpening(m) + incomesTotal(m) - cashOut(m) - investTotal(m); }
 function categoryReal(cat,m){ let t=0; for(const e of monthExpenseItems(m)) if(e.cat===cat) t+=+e.value; return t; }
-function panorama(){ // 12 meses -> total parcelas + qtd
-  return [...Array(12)].map((_,m)=>{ const it=installmentItems(m); return {total:it.reduce((s,x)=>s+x.value,0), count:it.length}; });
+function panorama(a){ // 12 meses do ano a -> total parcelas + qtd
+  return mesesDo(a).map(m=>{ const it=installmentItems(m); return {total:it.reduce((s,x)=>s+x.value,0), count:it.length}; });
 }
 /* fase da lua conforme % do teto */
 function moon(ratio){
@@ -1066,7 +1090,8 @@ function metaCalc(g){
    ============================================================ */
 function estHourly(){
   if(+S.hourlyWage>0) return +S.hourlyWage;
-  let tot=0,cnt=0; for(let i=0;i<12;i++){const inc=incomesTotal(i); if(inc>0){tot+=inc;cnt++;}}
+  let tot=0,cnt=0; const h=mesAtual();   /* últimos 12 meses */
+  for(let i=Math.max(0,h-11);i<=Math.max(11,h);i++){const inc=incomesTotal(i); if(inc>0){tot+=inc;cnt++;}}
   const avg = cnt? tot/cnt : 0;
   return avg>0 ? avg/176 : 20;   /* 176h úteis/mês; fallback R$20/h */
 }
@@ -1173,14 +1198,17 @@ function vmIrPara(sel, foco){
    limitado demais" é a reclamação nº1 contra o líder de mercado.
    O Pro vende o ano completo (Jan–Dez), IA, relatórios e cartões ilimitados. */
 const isPro = () => S.plan==='pro';
-const freeMonths = () => [S.current, Math.min(11, S.current+1)];
-function monthLocked(m){ return !isPro() && !freeMonths().includes(m); }
+const freeMonths = () => [mesAtual(), mesAtual()+1];
+/* Mês em que a pessoa já lançou fica aberto: virar o mês não esconde o que é dela. */
+function monthLocked(m){ return !isPro() && !freeMonths().includes(m) && !mesLancado(m); }
 function cardsLimited(){ return !isPro(); }                       // Free: até 2 cartões
 
 /* ============================================================
    RENDER
    ============================================================ */
-let activeMonth = S.current;
+let activeMonth = mesAtual();
+let anoVisto = null;   // ano escolhido em Ano/Guardar/Cartões; null = o do mês ativo
+const anoTela = () => anoVisto ?? anoIdx(activeMonth);
 let view = 'month';    // month(=Início) | cartoes | orcamento | invest | year | base | conta
 
 /* As abas de módulo MORRERAM aqui.
@@ -1218,7 +1246,7 @@ const NAV = [
 const NAV_VIEW = { mes:'month', cartoes:'cartoes', dividas:'dividas', orcamento:'orcamento',
                    invest:'invest', ano:'year', base:'base' };
 function irPara(id){
-  view = NAV_VIEW[id] || 'month';
+  view = NAV_VIEW[id] || 'month'; anoVisto = null;
   window.scrollTo({top:0,behavior:'smooth'});
   render();
 }
@@ -1284,7 +1312,7 @@ function renderStrip(){
     b.className='mes-nav'; b.type='button';
     b.innerHTML = dir<0 ? '‹' : '›';
     b.setAttribute('aria-label', dir<0?'Mês anterior':'Próximo mês');
-    b.disabled = alvo<0 || alvo>11;
+    b.disabled = alvo<0 || anoIdx(alvo)>ultimoAno();
     b.onclick=()=>{ if(monthLocked(alvo)) return paywall('Desbloqueie o ano inteiro');
       activeMonth=alvo; render(); };
     return b;
@@ -1293,7 +1321,7 @@ function renderStrip(){
 
   const nome=document.createElement('button');
   nome.className='mes-nome'; nome.type='button';
-  nome.innerHTML = `${MONTHS[activeMonth]} <span class="lk">▾</span>`;
+  nome.innerHTML = `${mesNome(activeMonth)} <span class="lk">▾</span>`;
   nome.onclick = abrirMeses;
   box.appendChild(nome);
 
@@ -1301,26 +1329,41 @@ function renderStrip(){
   el.appendChild(box);
 }
 
+/* ‹ 2026 › — troca o ano sem mexer no mês ativo. */
+function seletorAno(a, mudar){
+  const box=document.createElement('div'); box.className='mes-sel ano-sel';
+  const seta=(alvo,tx,lb)=>{ const b=document.createElement('button'); b.type='button'; b.className='mes-nav';
+    b.textContent=tx; b.setAttribute('aria-label',lb); b.disabled=alvo<0||alvo>ultimoAno(); b.onclick=()=>mudar(alvo); return b; };
+  const n=document.createElement('span'); n.className='mes-nome'; n.textContent=S.year+a;
+  box.append(seta(a-1,'‹','Ano anterior'), n, seta(a+1,'›','Próximo ano'));
+  return box;
+}
+
 /* Os 12 meses continuam a um toque — só não moram mais na tela. */
 function abrirMeses(){
+  const pintar=a=>{
   const r=document.getElementById('overlayRoot');
   r.innerHTML=`<div class="overlay"><div class="sheet">
     <h2 style="margin-bottom:14px">Ir para o mês</h2>
+    <div id="mesAno"></div>
     <div class="mes-lista" id="mesLista"></div>
     <button class="linklike" id="mes-fecha">Fechar</button>
   </div></div>`;
+  document.getElementById('mesAno').appendChild(seletorAno(a, pintar));
   const lista=document.getElementById('mesLista');
-  MONTHS.forEach((nm,m)=>{
+  mesesDo(a).forEach(m=>{
     const b=document.createElement('button');
     const bloq=monthLocked(m);
     b.className='mes-op'+(m===activeMonth?' on':'');
-    b.textContent = MABBR[m] + (bloq?' 🔒':'');
+    b.textContent = MABBR[mesDoAno(m)] + (bloq?' 🔒':'');
     b.disabled = false;
     b.onclick=()=>{ if(bloq){ r.innerHTML=''; return paywall('Desbloqueie o ano inteiro'); }
       activeMonth=m; view='month'; r.innerHTML=''; render(); };
     lista.appendChild(b);
   });
   document.getElementById('mes-fecha').onclick=()=> r.innerHTML='';
+  };
+  pintar(anoIdx(activeMonth));
 }
 
 /* ============================================================
@@ -1438,12 +1481,14 @@ function chatInterpretar(txt, mesRef){
   for(const [p,d] of Object.entries(CHAT_QUANDO))
     if(t.includes(' '+p)){ dias=d; temData=true; break; }
   const hoje=new Date(); hoje.setDate(hoje.getDate()-dias);
-  let iso = hoje.toISOString().slice(0,10);
+  let iso = isoLocal(hoje);
   const md = t.match(/\bdia\s+(\d{1,2})\b/) || t.match(/\b(\d{1,2})\/(\d{1,2})\b/);
   if(md){
-    const dia = +md[1], mes = md[2] ? +md[2]-1 : mesRef;
+    const dia = +md[1], mes = md[2] ? +md[2]-1 : mesDoAno(mesRef);
     if(dia>=1 && dia<=31 && mes>=0 && mes<=11){
-      iso = `${S.year}-${String(mes+1).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
+      /* "28/12" escrito em janeiro é do ano que acabou */
+      const ano = anoDe(mesRef) - (mesRef>=12 && mes-mesDoAno(mesRef)>6 ? 1 : 0);
+      iso = `${ano}-${String(mes+1).padStart(2,'0')}-${String(dia).padStart(2,'0')}`;
       temData=true;
     }
   }
@@ -1559,7 +1604,7 @@ function abrirNovo(tipo){
   if(!tipo){
     r.innerHTML=`<div class="overlay"><div class="sheet">
       <h2 style="margin-bottom:4px">O que aconteceu?</h2>
-      <p class="budmeta" style="margin-bottom:16px">${MONTHS[m]} de ${S.year}</p>
+      <p class="budmeta" style="margin-bottom:16px">${MONTHS[mesDoAno(m)]} de ${anoDe(m)}</p>
       <div class="novo-ops">
         <button class="novo-op" data-t="out"><span class="novo-ic menos">↑</span>
           <span><b>Um gasto</b><i>paguei alguma coisa</i></span></button>
@@ -1577,7 +1622,7 @@ function abrirNovo(tipo){
     return;
   }
 
-  const hoje = vmDateBR(new Date().toISOString().slice(0,10));
+  const hoje = vmDateBR(isoLocal(new Date()));
   const T = {
     out:  { tit:'Novo gasto',      lb:'Descrição', ph:'Ex.: Mercado' },
     in:   { tit:'Nova entrada',    lb:'Descrição', ph:'Ex.: Salário' },
@@ -1625,9 +1670,9 @@ function abrirNovo(tipo){
       const d=vmDateISO(document.getElementById('nv-data')), card=document.getElementById('nv-card').value;
       const h=document.getElementById('nv-hint');
       if(!d){ h.textContent=''; return; }
-      const cd=getCard(card), mf=Math.min(11, mesDaFatura(d,card));
+      const cd=getCard(card), mf=mesDaFatura(d,card);
       const dia=new Date(d+'T12:00:00').getDate(), depois=(cd?.melhor||1)>1 && dia>=(cd?.melhor||1);
-      h.innerHTML = `1ª parcela em <b>${MONTHS[mf]}</b>. ` +
+      h.innerHTML = `1ª parcela em <b>${mesNome(mf)}</b>. ` +
         (depois ? `Você comprou a partir do dia ${cd.melhor} (melhor data) — ganhou um ciclo. ✔`
                 : `Comprou antes do dia ${cd?.melhor||1} — entra na fatura que fecha agora.`);
     };
@@ -1654,7 +1699,7 @@ function abrirNovo(tipo){
       const card=document.getElementById('nv-card').value;
       /* mesDaFatura = VENCIMENTO; start = competência (vencimento − 1).
          Gravar sem o −1 fazia a parcela sair um mês tarde (fix M1, 23/07). */
-      const start=Math.max(0, Math.min(11, mesDaFatura(data,card)-1));
+      const start=mesDaFatura(data,card)-1;
       S.purchases.push({id:uid(),desc,cat:document.getElementById('nv-cat').value,
         card,value:val,parcelas:n,start,data});
     }
@@ -1728,7 +1773,7 @@ function feedCard(m){
   const itens=feedItens(m);
 
   if(!itens.length){
-    c.innerHTML=`<div class="feed-vazio">Nada lançado em ${MONTHS[m]} ainda.<br>
+    c.innerHTML=`<div class="feed-vazio">Nada lançado em ${mesNome(m)} ainda.<br>
       Toque no <b>+</b> para começar.</div>`;
     return c;
   }
@@ -1749,7 +1794,7 @@ function feedCard(m){
       <span class="feed-vl ${cls}">${sinal}${BRL(x.v).replace('R$ ','')}</span>
     </${acionavel?'button':'div'}>`;
   });
-  c.innerHTML = `<h3>${MONTHS[m]} <span class="sub">${itens.length} lançamento${itens.length>1?'s':''}</span></h3>${html}`;
+  c.innerHTML = `<h3>${mesNome(m)} <span class="sub">${itens.length} lançamento${itens.length>1?'s':''}</span></h3>${html}`;
 
   /* Apagar direto + DESFAZER, em vez de confirm().
      Parcela não se apaga por aqui: ela é a sombra de uma compra, e apagar a
@@ -1842,7 +1887,7 @@ function metasCard(){
 function abrirMeta(g){
   const r=document.getElementById('overlayRoot'), ed=!!g;
   const hoje=new Date();
-  const prazoPad = `${hoje.getFullYear()}-12`;
+  const prazoPad = `${hoje.getFullYear()+(hoje.getMonth()===11?1:0)}-12`;   // em dezembro, o Natal que vem
   r.innerHTML=`<div class="overlay"><div class="sheet">
     <h2 style="margin-bottom:14px">${ed?'Editar meta':'Nova meta'}</h2>
     <div class="vm-err" id="mt-err"></div>
@@ -2179,7 +2224,7 @@ function parceladasCard(m){
     const n=m-p.start+1, on = n>=1&&n<=p.parcelas;
     return `<tr style="${on?'':'opacity:.45'}"><td>${esc(p.desc)}<div class="budmeta">${esc(p.cat)} · ${esc(p.card)}</div></td>
       <td class="num">${BRL(+p.value)}</td>
-      <td>${on?`<span class="tag">${n}/${p.parcelas}</span>`:`<span class="budmeta">${n<1?'inicia '+MABBR[Math.min(11,p.start+1)]:'quitada'}</span>`}</td>
+      <td>${on?`<span class="tag">${n}/${p.parcelas}</span>`:`<span class="budmeta">${n<1?'inicia '+mesAbrev(p.start+1):'quitada'}</span>`}</td>
       <td><button class="rowdel" data-id="${p.id}">✕</button></td></tr>`;
   }).join('');
   c.innerHTML=`<h3>💳 Compras parceladas <span class="sub num">${BRL(active.reduce((s,x)=>s+x.value,0))} neste mês</span></h3>
@@ -2204,7 +2249,7 @@ function parceladasCard(m){
     if(!d){ h.innerHTML='A 1ª parcela é definida sozinha pela <b>melhor data de compra</b> do cartão.'; return; }
     const cd=getCard(card), mf=mesDaFatura(d,card);
     const dia=new Date(d+'T12:00:00').getDate(), depois = (cd?.melhor||1)>1 && dia>=(cd?.melhor||1);
-    h.innerHTML = `1ª parcela em <b>${MONTHS[Math.min(11,mf)]||'Janeiro'}</b>. ` +
+    h.innerHTML = `1ª parcela em <b>${mesNome(mf)}</b>. ` +
       (depois ? `Comprou a partir do dia ${cd.melhor} (melhor data) — caiu no ciclo seguinte, com mais prazo. ✔`
               : `Comprou antes do dia ${cd?.melhor||1} — entra na fatura que fecha agora.`);
   };
@@ -2218,23 +2263,24 @@ function parceladasCard(m){
       data=vmDateISO(c.querySelector('#p-data')), v=vmMoneyVal(c.querySelector('#p-val')),n=parseInt(c.querySelector('#p-n').value);
     if(!de||!(v>0)||!(n>0))return toast('Preencha descrição, valor da parcela e nº de parcelas');
     /* automático pela melhor data; competência = vencimento − 1 (fix M1, 23/07) */
-    const start=Math.max(0, Math.min(11, mesDaFatura(data, card)-1));
-    S.purchases.push({id:uid(),desc:de,cat,card,value:v,parcelas:n,start,data:data||today(m)});
-    toast(`${n}x a partir de ${MABBR[Math.min(11,start+1)]} ✨`); render();
+    const dia=data||today(m), start=mesDaFatura(dia, card)-1;
+    S.purchases.push({id:uid(),desc:de,cat,card,value:v,parcelas:n,start,data:dia});
+    toast(`${n}x a partir de ${mesAbrev(start+1)} ✨`); render();
   };
   return c;
 }
 
 function panoramaCard(){
   const c=document.createElement('div'); c.className='card';
-  const p=panorama(), max=Math.max(1,...p.map(x=>x.total));
+  const a=anoTela(), p=panorama(a), max=Math.max(1,...p.map(x=>x.total));
   const cols=p.map((x,m)=>`<div class="col ${x.total>max*0.66?'hot':''}">
      <div class="colhead">${MABBR[m]}</div>
      <div class="colbar"><i style="height:${x.total/max*80}px" title="${BRL(x.total)}"></i></div>
      <div class="colval num">${x.total?BRL(x.total).replace('R$ ',''):''}<div class="budmeta">${x.count?x.count+'x':''}</div></div></div>`).join('');
-  c.innerHTML=`<h3>🗓️ Panorama de parcelamento <span class="sub">quanto de parcela cai em cada mês</span></h3>
+  c.innerHTML=`<h3>🗓️ Panorama de parcelamento de ${S.year+a} <span class="sub">quanto de parcela cai em cada mês</span></h3>
      <div class="pano">${cols}</div>
      <div class="budmeta" style="margin-top:8px">Meses em vermelho concentram mais parcelas — pense duas vezes antes de parcelar de novo neles.</div>`;
+  if(view==='cartoes') c.insertBefore(seletorAno(a, v=>{ anoVisto=v; c.replaceWith(panoramaCard()); }), c.querySelector('.pano'));
   return c;
 }
 
@@ -2279,7 +2325,7 @@ function budgetCard(m){
    De propósito não mostra nada do mês corrente: isso é o Uso (módulo 2). */
 function cardsCard(m){
   const c=document.createElement('div'); c.className='card'; c.id='cardFatura';
-  const ref = m>0 ? MONTHS[m-1] : '—';
+  const ref = m>0 ? mesNome(m-1) : '—';
   const rows=S.cards.map(cd=>{
     const f=faturaCard(cd.nome,m);
     return `<tr><td><b>${esc(cd.nome)}</b><div class="budmeta">vence dia ${cd.venc||10}</div></td>
@@ -2297,7 +2343,7 @@ function cardsCard(m){
    Não sai da conta neste mês: é a prévia da fatura que vence no próximo. */
 function usoCartaoCard(m){
   const c=document.createElement('div'); c.className='card'; c.id='cardUso';
-  const prox = m<11 ? MONTHS[m+1] : 'Janeiro';
+  const prox = mesNome(m+1);
   const rows=S.cards.map(cd=>{
     const u=cardSpend(cd.nome,m);
     return `<tr><td><b>${esc(cd.nome)}</b><div class="budmeta">melhor compra: dia ${cd.melhor||1}</div></td>
@@ -2346,9 +2392,11 @@ function investCard(m){
 /* ---------- VIEW ANO ---------- */
 function renderYear(){
   const host=document.getElementById('viewYear'); host.innerHTML='';
+  const a=anoTela(), ms=mesesDo(a);
+  host.appendChild(seletorAno(a, v=>{ anoVisto=v; render(); }));
   let inc=0,out=0,inv=0;
-  const perMonth=[...Array(12)].map((_,m)=>{inc+=incomesTotal(m);out+=cashOut(m);inv+=investTotal(m);return saldoFinal(m);});
-  const saldoAtual = saldoFinal(11);
+  const perMonth=ms.map(m=>{inc+=incomesTotal(m);out+=cashOut(m);inv+=investTotal(m);return saldoFinal(m);});
+  const saldoAtual = saldoFinal(ms[11]);
 
   const kpi=document.createElement('div'); kpi.className='kpi';
   kpi.innerHTML=`
@@ -2361,7 +2409,7 @@ function renderYear(){
   /* Mês sem lançamento NÃO entra no gráfico: antes ele herdava o saldo e
      desenhava uma barra cheia, dando a falsa impressão de caixa naquele mês. */
   const chart=document.createElement('div'); chart.className='card'; chart.style.marginTop='16px';
-  const vivos=[...Array(12)].map((_,m)=>mesTemMovimento(m));
+  const vivos=ms.map(mesTemMovimento);
   const max=Math.max(1,...perMonth.filter((_,m)=>vivos[m]).map(Math.abs));
   chart.innerHTML=`<h3>Saldo por mês <span class="sub">só meses com lançamento</span></h3>
     <div class="chart">${perMonth.map((v,m)=>{
@@ -2380,7 +2428,7 @@ function renderYear(){
   const g=document.createElement('div'); g.className='grid g2'; g.style.marginTop='16px';
   g.appendChild(panoramaCard());
   // top categorias do ano
-  const totals={}; S.categories.forEach(cat=>{let t=0;for(let m=0;m<12;m++)t+=categoryReal(cat,m);if(t>0)totals[cat]=t;});
+  const totals={}; S.categories.forEach(cat=>{let t=0;for(const m of ms)t+=categoryReal(cat,m);if(t>0)totals[cat]=t;});
   const sorted=Object.entries(totals).sort((a,b)=>b[1]-a[1]).slice(0,8);
   const tmax=Math.max(1,...sorted.map(x=>x[1]));
   const catcard=document.createElement('div'); catcard.className='card';
@@ -2403,25 +2451,27 @@ function renderYear(){
 /* ---------- VIEW INVESTIMENTOS ---------- */
 function renderInvest(){
   const host=document.getElementById('viewInvest'); host.innerHTML='';
+  const a=anoTela(), ms=mesesDo(a);
   let apo=0, res=0;
-  for(let m=0;m<12;m++){ apo+=investAportes(m); res+=investResgates(m); }
-  const bal=apo-res;
+  for(const m of ms){ apo+=investAportes(m); res+=investResgates(m); }
+  const bal=apo-res, total=patrimonio(ms[11]);   // total vem dos anos anteriores também
 
   /* Metas primeiro: o PORQUÊ vem antes do quanto. Número de patrimônio sem
      motivo não segura ninguém no terceiro mês. */
   host.appendChild(metasCard());
+  host.appendChild(seletorAno(a, v=>{ anoVisto=v; render(); }));
 
   const kpi=document.createElement('div'); kpi.className='kpi';
   kpi.innerHTML=`
     ${kpiBox('Aportes no ano','var(--pos)',BRL(apo),'▲')}
     ${kpiBox('Resgates no ano','var(--neg)',BRL(res),'▼')}
-    ${kpiBox('Balanço (investido)',bal>=0?'var(--gold)':'var(--neg)',BRL(bal),'◆')}
+    ${kpiBox('Balanço (investido)',total>=0?'var(--gold)':'var(--neg)',BRL(total),'◆')}
     ${kpiBox('Guardado por mês','var(--brand-2)',BRL(apo/12),'~')}`;
   host.appendChild(kpi);
 
   /* Evolução do patrimônio acumulado — mês a mês, só onde houve movimento */
-  const vivos=[...Array(12)].map((_,m)=>month(m).investments.length>0);
-  const acum=[...Array(12)].map((_,m)=>patrimonio(m));
+  const vivos=ms.map(m=>month(m).investments.length>0);
+  const acum=ms.map(patrimonio);
   const max=Math.max(1,...acum.map(Math.abs));
   const ev=document.createElement('div'); ev.className='card'; ev.style.marginTop='16px';
   ev.innerHTML=`<h3>Patrimônio investido <span class="sub">acumulado, mês a mês</span></h3>
@@ -2433,20 +2483,20 @@ function renderInvest(){
 
   /* Extrato completo: toda entrada e saída, com o balanço */
   const linhas=[];
-  for(let m=0;m<12;m++) month(m).investments.forEach((x,i)=>linhas.push({...x,m,i}));
+  for(const m of ms) month(m).investments.forEach((x,i)=>linhas.push({...x,m,i}));
   linhas.sort((a,b)=> (a.date||'').localeCompare(b.date||'') );
   const ext=document.createElement('div'); ext.className='card'; ext.style.marginTop='16px';
   ext.innerHTML=`<h3>Extrato de investimentos <span class="sub num">${linhas.length} lançamento(s)</span></h3>
     <table><thead><tr><th>Data</th><th>Mês</th><th>Onde</th><th>Tipo</th><th>Valor</th><th></th></tr></thead>
     <tbody>${linhas.length? linhas.map(x=>{
       const r=x.tipo==='resgate';
-      return `<tr><td>${fmtDate(x.date)}</td><td>${MABBR[x.m]}</td><td>${esc(x.place)}</td>
+      return `<tr><td>${fmtDate(x.date)}</td><td>${MABBR[mesDoAno(x.m)]}</td><td>${esc(x.place)}</td>
         <td><span class="tag ${r?'':'credit'}">${r?'resgate':'aporte'}</span></td>
         <td class="num ${r?'neg':'pos'}">${r?'−':'+'} ${BRL(+x.value)}</td>
         <td><button class="rowdel" data-m="${x.m}" data-i="${x.i}">✕</button></td></tr>`;
     }).join('') : `<tr><td colspan="6" class="empty">Nenhum investimento ainda. Comece pelo mês atual — primeiro você se paga.</td></tr>`}</tbody>
     ${linhas.length?`<tfoot><tr>
-      <td colspan="4"><b>Balanço</b></td>
+      <td colspan="4"><b>Balanço de ${S.year+a}</b></td>
       <td class="num" style="color:var(--gold);font-weight:700">${BRL(bal)}</td><td></td></tr></tfoot>`:''}
     </table>`;
   ext.querySelectorAll('.rowdel').forEach(b=>b.onclick=()=>{
@@ -2630,8 +2680,8 @@ function zerarTudo(){
   const r=document.getElementById('overlayRoot');
   r.innerHTML=`<div class="overlay"><div class="sheet">
     <h2>Zerar tudo</h2>
-    <p class="budmeta" style="margin:8px 0 12px">Apaga <b>todos</b> os lançamentos, cartões, dívidas e metas
-    deste ano. <b>Não tem como desfazer.</b></p>
+    <p class="budmeta" style="margin:8px 0 12px">Apaga <b>todos</b> os lançamentos, cartões, dívidas e metas,
+    de todos os anos. <b>Não tem como desfazer.</b></p>
     <p class="budmeta" style="margin-bottom:10px">Antes, que tal
       <button class="linklike" id="zt-exp" style="padding:0;display:inline">baixar seu backup</button>?</p>
     <div class="vm-field"><label for="zt-txt">Digite <b>ZERAR</b> para confirmar</label>
@@ -2648,7 +2698,7 @@ function zerarTudo(){
   ok.onclick=()=>{
     const novo=structuredClone(DEFAULTS); novo.current=new Date().getMonth();
     Object.keys(S).forEach(k=>delete S[k]); Object.assign(S,novo);  /* muta, não reatribui */
-    activeMonth=S.current; view='month'; r.innerHTML=''; render();
+    activeMonth=mesAtual(); view='month'; r.innerHTML=''; render();
     toast('Tudo zerado');
   };
 }
@@ -2675,12 +2725,12 @@ function toastDesfazer(msg, refazer, ms=6000){
 }
 const esc=s=>(s==null?'':String(s)).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function fmtDate(d){if(!d)return'—';const p=String(d).split('-');return p.length===3?`${p[2]}/${p[1]}`:d;}
-function today(m){const y=S.year;return `${y}-${String(m+1).padStart(2,'0')}-01`;}
+function today(m){return `${anoDe(m)}-${String(mesDoAno(m)+1).padStart(2,'0')}-01`;}
 
 function exportData(){const blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'});
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`vizio-money-${S.year}.json`;a.click();toast('Backup exportado');}
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`vizio-money-${new Date().getFullYear()}.json`;a.click();toast('Backup exportado');}
 function importData(e){const f=e.target.files[0];if(!f)return;const rd=new FileReader();
-  rd.onload=()=>{try{S=migrate(JSON.parse(rd.result));activeMonth=S.current=Math.min(11,S.current||0);toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
+  rd.onload=()=>{try{S=migrate(JSON.parse(rd.result));activeMonth=mesAtual();toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
 
 function loadDemo(){
   const m=6; // Julho
@@ -2708,6 +2758,16 @@ function loadDemo(){
     {id:uid(),desc:'Conserto do notebook',cat:'Imprevistos',card:c3,value:97.60,parcelas:3,start:5,data:'2026-06-23'}];
   activeMonth=6; view='month'; toast('Exemplo de Julho carregado ✨'); render();
 }
+
+/* App aberto na virada: quem estava no mês corrente vai para o novo. Não mexe
+   com janela aberta nem com texto pela metade. */
+let _mesVisto = mesAtual();
+document.addEventListener('visibilitychange', ()=>{
+  const h=mesAtual();
+  if(document.hidden || h===_mesVisto || document.getElementById('overlayRoot').innerHTML) return;
+  const segue = activeMonth===_mesVisto; _mesVisto=h;
+  if(segue){ activeMonth=h; if(!/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName||'')) render(); }
+});
 
 /* topbar buttons */
 document.getElementById('btnBase').onclick=()=>{view=view==='base'?'month':'base';render();};
