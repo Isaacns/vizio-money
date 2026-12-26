@@ -20,6 +20,10 @@ const VM_SUPABASE_KEY = 'sb_publishable_PY2YDxUzGgaXRVtvCcasBA_Ml7YUBTC';
 const VM_STRIPE_LINK  = 'https://buy.stripe.com/bJecN7evH1Zm57CdGTeIw01';
 const VM_PASTDUE_GRACE_DAYS = 3;
 
+/* Quem já estava logado neste aparelho, lido antes de a biblioteca processar um
+   link de e-mail: só a cópia desta pessoa é assumida sem perguntar. */
+let _vmNoDisco = (()=>{ try{ return JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k=>/^sb-.*-auth-token$/.test(k)))).user.id; }catch(e){ return null; } })();
+
 const vmdb = window.supabase.createClient(VM_SUPABASE_URL, VM_SUPABASE_KEY);
 
 const VM = {
@@ -88,8 +92,8 @@ let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
 let _vmConfirmado = null;
 const vmTemEnvio = () => _vmSyncTimer || (_vmPushLiberado && S.updatedAt !== _vmConfirmado);
 
-/* plan vem do gating (servidor); updatedAt e dono são metadados — nenhum viaja. */
-const vmPayload = (doc=S) => { const { plan, updatedAt, dono, ...resto } = doc; return resto; };
+/* plan vem do gating (servidor); updatedAt, dono e rasc são metadados — nenhum viaja. */
+const vmPayload = (doc=S) => { const { plan, updatedAt, dono, rasc, ...resto } = doc; return resto; };
 /* Para saber se MUDOU, mês vazio não conta: ele nasce só de olhar a tela, e
    olhar não é mudança de dado. Só na comparação — o envio leva o documento
    inteiro, senão um aparelho com versão antiga recriaria os meses vazios e
@@ -105,8 +109,10 @@ const vmCanon = o => JSON.stringify(o, (k,v)=> v && typeof v==='object' && !Arra
    S.dono = a conta dona dos dados deste aparelho. Nada sobe para uma conta que
    não seja a dona. Trocou de conta: o que ainda não subiu fica guardado à parte
    e volta quando a dona entrar de novo. O que foi lançado sem conta não tem como
-   saber de quem é: fica separado e o app PERGUNTA a quem entrar. */
-const VM_SEM_DONO = KEY + ':sem-dono', VM_APAGADA = KEY + ':apagada';
+   saber de quem é: fica separado e o app PERGUNTA a quem entrar.
+   S.rasc = identidade do que foi lançado sem conta: duas abas com o mesmo rascunho
+   são um só, e o que já foi somado não soma outra vez. */
+const VM_SEM_DONO = KEY + ':sem-dono', VM_APAGADA = KEY + ':apagada', VM_SOMADOS = KEY + ':somados';
 const vmChaveGuardada = uid => KEY + ':' + uid;
 const vmLerDoc = k => { try{ return JSON.parse(localStorage.getItem(k)); }catch(e){ return null; } };
 const vmTudoSubiu = () => _vmPushLiberado && !vmTemEnvio() && JSON.stringify(vmConteudo()) === _vmUltimoPayload;
@@ -116,7 +122,11 @@ const vmIntocado = () => vmAssinatura(S) === vmAssinatura(DEFAULTS);
 
 function vmGuardarDoc(){
   if(!S.dono){
-    if(!vmIntocado()) localStorage.setItem(VM_SEM_DONO, JSON.stringify([...(vmLerDoc(VM_SEM_DONO)||[]), { doc:S, nao:[] }]));
+    if(vmIntocado()) return;
+    S.rasc ??= uid();
+    const lista = vmLerDoc(VM_SEM_DONO) || [], igual = lista.find(x=>x.doc.rasc===S.rasc);
+    if(igual) vmJuntar(igual.doc, S, { saldo:true }); else lista.push({ doc:S, nao:[], perg:[] });
+    localStorage.setItem(VM_SEM_DONO, JSON.stringify(lista));
     return;
   }
   if(vmTudoSubiu() || localStorage.getItem(VM_APAGADA) === S.dono) return;
@@ -128,7 +138,7 @@ function vmTrocarDoc(uid){
   const de = S.dono;
   vmGuardarDoc();
   clearTimeout(_vmSyncTimer); _vmSyncTimer = null;
-  _vmPushLiberado = false; _vmUltimoPayload = null; _vmConfirmado = null;
+  _vmPushLiberado = false; _vmUltimoPayload = null; _vmConfirmado = null; _vmPerguntaDepois = null;
 
   const disco = vmLerDoc(KEY);   // outra aba pode já estar na conta nova
   const achado = uid && [disco, vmLerDoc(vmChaveGuardada(uid))].filter(d=>d?.dono===uid)
@@ -141,32 +151,32 @@ function vmTrocarDoc(uid){
 function vmPorDoc(novo, dono){   // muta, não reatribui
   const plan = S.dono === dono ? S.plan : 'free';
   Object.keys(S).forEach(k => delete S[k]);
-  Object.assign(S, novo, { plan, dono });
+  Object.assign(S, novo, { plan, dono, rasc: dono ? undefined : uid() });
 }
 
 /* Entrou alguém. Ao abrir o app com a sessão já neste aparelho, a cópia da versão
    anterior, que não anotava dono, é dela. */
-let _vmSessaoDaqui = false;
 function vmAssumirDoc(uid){
-  const daqui = _vmSessaoDaqui; _vmSessaoDaqui = false;
+  const daqui = _vmNoDisco === uid; _vmNoDisco = null;
   if(S.dono === uid) return;
   if(!S.dono && daqui) S.dono = uid; else vmTrocarDoc(uid);
 }
 
 /* Soma em `alvo` o que só existe em `d`. Não apaga nem altera o que já está lá;
    cartão e categoria só vêm se algum lançamento somado usar. `repetidos`: o que
-   é igual ao que já existe também soma (dois cafés no mesmo dia são dois). */
-function vmJuntar(alvo, d, repetidos=false){
+   é igual ao que já existe também soma (dois cafés no mesmo dia são dois). `saldo`:
+   traz o saldo inicial digitado; na conta de alguém, vazio quer dizer "herdado do
+   mês anterior", e preencher mudaria o saldo dela. */
+function vmJuntar(alvo, d, { repetidos=false, saldo=false } = {}){
   const novos = [];
   const soma = (a, b) => { const tem = a.map(x=>vmCanon(x));
     for(const x of b||[]){ const i = repetidos ? -1 : tem.indexOf(vmCanon(x));
       if(i >= 0) tem.splice(i,1);
       else if(!(x.id && a.some(y=>y.id===x.id))){ a.push(structuredClone(x)); novos.push(x); } } };
-  let saldos = 0;
   for(const [m,x] of Object.entries(d.months||{})){
     if(vmMesVazio(x)) continue;
     const y = alvo.months[m] ??= { opening:null, incomes:[], investments:[], expenses:[] };
-    if((y.opening===null || y.opening==='') && x.opening!==null && x.opening!==''){ y.opening = x.opening; saldos++; }
+    if(saldo && (y.opening===null || y.opening==='')) y.opening = x.opening;
     for(const k of ['incomes','investments','expenses']) soma(y[k], x[k]);
   }
   for(const k of ['purchases','dividas','metas']) soma(alvo[k], d[k]);
@@ -175,70 +185,84 @@ function vmJuntar(alvo, d, repetidos=false){
     if(c && !alvo.cards.some(y=>y.nome===c.nome)) alvo.cards.push(structuredClone(c));
     if(x.cat && !alvo.categories.includes(x.cat)){ alvo.categories.push(x.cat); if(d.budgets?.[x.cat]!=null) alvo.budgets[x.cat] = d.budgets[x.cat]; }
   }
-  return novos.length + saldos;
+  return novos.length;
 }
 
-/* A cópia tem pelo menos metade do que está na conta: é cópia dela, não de outra pessoa. */
-function vmMesmaConta(doc){
-  const itens = d => [...Object.values(d.months||{}).flatMap(x=>[...x.incomes,...x.investments,...x.expenses]), ...(d.purchases||[])].map(x=>vmCanon(x));
-  const aqui = itens(S), la = itens(doc);
-  const comuns = aqui.filter(x=>{ const i = la.indexOf(x); if(i<0) return false; la.splice(i,1); return true; }).length;
-  return aqui.length > 0 && comuns*2 >= aqui.length;
+/* Lançamentos de `a` que não existem em `b`. */
+function vmFaltam(a, b){
+  const itens = d => [...Object.entries(d.months||{}).flatMap(([m,x])=>['incomes','investments','expenses'].flatMap(k=>x[k].map(i=>[m,k,i]))),
+    ...['purchases','dividas','metas'].flatMap(k=>(d[k]||[]).map(i=>[k,i]))].map(x=>vmCanon(x));
+  const la = itens(b), aqui = itens(a);
+  const fora = aqui.filter(x=>{ const i = la.indexOf(x); if(i<0) return true; la.splice(i,1); return false; }).length;
+  return { fora, total:aqui.length };
 }
 
-/* Depois de ler a nuvem: há dados sem dono neste aparelho?
-   · conta nova recebe direto o que a pessoa lançou antes de criá-la;
-   · mesmo carimbo da nuvem: é a cópia dela com mudanças feitas depois — vale inteira;
-   · cópia da mesma conta, mais nova que a nuvem: pergunta se é para usar;
-   · o resto: pergunta se é dela e soma. Um conjunto por vez.
-   Carimbo 0 = lançado sem conta; 1 = backup importado sem conta.
-   `nuvem` = assinatura do que foi lido: só se troca inteiro se nada mudou desde então. */
+/* Depois de ler a nuvem: há dados sem dono neste aparelho? São dois casos.
+   RASCUNHO (carimbo 0, ou 1 se veio de backup): lançado sem conta. Conta nova
+   recebe direto; nas outras, pergunta se é da pessoa e SOMA só os lançamentos.
+   CÓPIA de uma conta, deixada pela versão anterior: nunca se soma, porque item
+   editado ou apagado voltaria. Mesmo carimbo da nuvem: é dela, vale inteira. Mais
+   velha que a nuvem: a nuvem vale, como sempre. Mais nova: pergunta se substitui.
+   `nuvem` = assinatura do que foi lido (null = conta sem nada na nuvem). */
 let _vmPerguntaTimer = null, _vmPerguntaDepois = null;   // "depois" = na próxima abertura
 function vmSemDono(uid, nuvem, tsNuvem){
   clearTimeout(_vmPerguntaTimer);
   if(VM.user?.id !== uid || S.dono !== uid || !_vmPushLiberado) return;
   const lista = () => vmLerDoc(VM_SEM_DONO) || [];
   const gravar = l => l.length ? localStorage.setItem(VM_SEM_DONO, JSON.stringify(l)) : localStorage.removeItem(VM_SEM_DONO);
-  const contaVazia = () => nuvem===null && vmIntocado();
+  const somados = vmLerDoc(VM_SOMADOS) || [];
   for(const item of lista()){
     if(item.nao.includes(uid)) continue;
-    const este = vmCanon(item), tirar = () => gravar(lista().filter(x=>vmCanon(x)!==este));
-    const doc = migrate(structuredClone(item.doc)), ts = +(item.doc.updatedAt||0);
-    const somar = alvo => vmJuntar(alvo, doc, !ts);
+    const id = item.doc.rasc, acha = x => x.doc.rasc === id;
+    const tirar = () => gravar(lista().filter(x=>!acha(x)));
+    const marcar = f => gravar(lista().map(x=> acha(x) ? { ...x, ...f(x) } : x));
+    const doc = migrate(structuredClone(item.doc)), ts = +(item.doc.updatedAt||0), copia = ts > 1;
+    const somar = alvo => vmJuntar(alvo, doc, { repetidos: !ts && !somados.includes(id) });
     const inteiro = () => vmPorDoc({ ...structuredClone(doc), updatedAt:S.updatedAt, hourlyWage:doc.hourlyWage ?? S.hourlyWage }, uid);
-    const pronto = () => { tirar(); save(); render(); };
-    const intacta = () => vmAssinatura(S) === nuvem;
+    const pronto = () => { tirar(); localStorage.setItem(VM_SOMADOS, JSON.stringify([...somados, id].slice(-30))); save(); render(); };
+    const vazia = nuvem===null && vmIntocado();
 
     if(vmAssinatura(doc) === vmAssinatura(S)){ tirar(); continue; }
-    if(!ts && contaVazia()){ inteiro(); pronto(); continue; }
-    if(ts > 1 && ts === tsNuvem){ intacta() ? inteiro() : somar(S); pronto(); continue; }
+    if(!copia && vazia && !item.nao.length && !somados.includes(id)){ inteiro(); pronto(); continue; }
+    if(copia && ts === tsNuvem && vmAssinatura(S) === nuvem){ inteiro(); pronto(); continue; }
 
-    const copia = ts > tsNuvem && intacta() && vmMesmaConta(doc);
-    const n = somar(structuredClone(S));
-    if(!n && !copia){ if(ts) tirar(); continue; }   // cópia velha sem nada novo; só ajustes sem conta: fica guardado
+    const n = copia ? vmFaltam(doc, S).fora : somar(structuredClone(S));
+    if(copia && ts < tsNuvem && !item.perg.includes(uid)){
+      const { fora, total } = vmFaltam(S, doc);
+      if(total && fora*2 <= total) tirar();        // é desta conta e a nuvem já andou
+      continue;                                    // senão é de outra pessoa: fica para ela
+    }
+    if(!copia && !n){ if(ts || somados.includes(id)) tirar(); continue; }   // só ajustes sem conta: fica guardado
     if(_vmPerguntaDepois === uid) return;
 
     const r = document.getElementById('overlayRoot');
-    if(r.innerHTML.trim()){ _vmPerguntaTimer = setTimeout(()=> vmSemDono(uid, nuvem, tsNuvem), 800); return; }
-    const quantos = `<b>${n} ${n===1?'lançamento':'lançamentos'}</b>`;
+    if(r.innerHTML.trim() || (typeof _tourAtivo!=='undefined' && _tourAtivo)){ _vmPerguntaTimer = setTimeout(()=> vmSemDono(uid, nuvem, tsNuvem), 800); return; }
+    _vmPerguntaDepois = uid;                       // fechou sem responder: só na próxima abertura
+    marcar(x=>({ perg:[...new Set([...x.perg, uid])] }));
+    const visto = vmAssinatura(S), saem = vmFaltam(S, doc).fora;
+    const lanc = (q, s='', p='s') => `<b>${q} ${q===1?'lançamento':'lançamentos'}</b>${q===1?s:p}`;
+    const temSaldo = Object.values(doc.months||{}).some(x=>x.opening!==null && x.opening!=='');
     r.innerHTML = `<div class="overlay"><div class="sheet">
-      <h2>${copia ? 'Usar as mudanças deste aparelho?' : n===1 ? 'Este lançamento é seu?' : 'Estes lançamentos são seus?'}</h2>
+      <h2>${copia ? 'Usar a cópia deste aparelho?' : n===1 ? 'Este lançamento é seu?' : 'Estes lançamentos são seus?'}</h2>
       <p class="budmeta" style="margin:8px 0 12px">${copia
-        ? 'Há uma cópia da sua conta neste aparelho com mudanças que não chegaram à nuvem. Se você usar, ela passa a valer em todos os seus aparelhos.'
-        : `Há ${quantos} neste aparelho ${ts ? 'que não estão na sua conta' : 'feitos sem entrar numa conta'}. Se são seus, eu somo à sua conta sem mexer no que já está nela. Se outra pessoa usa este aparelho, responda que não.`}</p>
-      <button class="btn btn-money" id="sd-sim" style="width:100%">${copia ? 'Usar estas mudanças' : 'São meus, somar à minha conta'}</button>
-      <button class="btn btn-ghost" id="sd-nao" style="width:100%;margin-top:8px">${copia ? 'Ficar com a nuvem' : 'Não são meus'}</button>
-      <button class="linklike" id="sd-depois">Decidir depois</button>
+        ? `Este aparelho tem uma cópia de dados com mudanças que não chegaram à nuvem. Se ela é da sua conta e você usar, <b>ela substitui o que está na sua conta</b>, em todos os seus aparelhos${
+            saem ? `, e ${lanc(saem,' que só está na conta sai',' que só estão na conta saem')}` : ''}. Se outra pessoa usa este aparelho, fique com a nuvem.`
+        : `Há ${lanc(n,' feito',' feitos')} neste aparelho sem entrar numa conta. Se ${n===1?'é seu':'são seus'}, eu somo à sua conta sem mexer no que já está nela.${
+            temSaldo ? ' O saldo inicial digitado sem conta fica de fora.' : ''} Se outra pessoa usa este aparelho, responda que não.`}</p>
+      <button class="btn ${copia ? 'btn-ghost' : 'btn-money'}" id="sd-sim" style="width:100%">${copia ? 'Usar a cópia deste aparelho' : n===1 ? 'É meu, somar à minha conta' : 'São meus, somar à minha conta'}</button>
+      <button class="btn btn-ghost" id="sd-nao" style="width:100%;margin-top:8px">${copia ? 'Ficar com a nuvem' : n===1 ? 'Não é meu' : 'Não são meus'}</button>
+      <button class="linklike" id="sd-depois" style="padding:12px">Decidir depois</button>
     </div></div>`;
-    const fechar = () => { r.innerHTML=''; };
-    /* outra aba pode já ter respondido: aí não há mais o que fazer aqui */
-    const segue = f => () => { fechar(); if(VM.user?.id !== uid || S.dono !== uid) return;
-      if(lista().some(x=>vmCanon(x)===este)) f(); vmSemDono(uid, nuvem, tsNuvem); };
+    /* outra aba pode já ter respondido, ou a conta mudou com a pergunta aberta:
+       aí não aplica, olha de novo */
+    const segue = f => () => { r.innerHTML=''; _vmPerguntaDepois = null; if(VM.user?.id !== uid || S.dono !== uid) return;
+      if(lista().some(x=>acha(x) && !x.nao.includes(uid)) && (!copia || vmAssinatura(S)===visto)) f();
+      vmSemDono(uid, nuvem, tsNuvem); };
     document.getElementById('sd-sim').onclick = segue(()=>{
-      if((copia && intacta()) || contaVazia()) inteiro(); else somar(S);
-      pronto(); toast(copia ? 'Mudanças aplicadas' : 'Somado à sua conta'); });
-    document.getElementById('sd-nao').onclick = segue(()=> gravar(lista().map(x=>vmCanon(x)===este ? { ...x, nao:[...x.nao, uid] } : x)));
-    document.getElementById('sd-depois').onclick = ()=>{ _vmPerguntaDepois = uid; fechar(); };
+      if(copia || (vazia && vmIntocado())) inteiro(); else somar(S);
+      pronto(); toast(copia ? 'Cópia aplicada' : 'Somado à sua conta'); });
+    document.getElementById('sd-nao').onclick = segue(()=> marcar(x=>({ nao:[...x.nao, uid] })));
+    document.getElementById('sd-depois').onclick = ()=>{ r.innerHTML=''; };
     return;
   }
 }
@@ -260,6 +284,7 @@ function vmSyncChip(estado){
 }
 
 function vmNuvemAgendar(){
+  if(!S.dono && !VM.user) S.rasc ??= uid();
   if(!_vmPushLiberado || !VM.user) return;
   S.dono ??= VM.user.id;               // zerou ou importou dentro da própria conta
   if(S.dono !== VM.user.id) return;
@@ -342,7 +367,7 @@ async function vmNuvemPuxar(){
       _vmPushLiberado = true;
       vmSyncChip('ok');
       const lida = vmAssinatura(S);
-      if(antes) vmJuntar(S, antes);
+      if(antes) vmJuntar(S, antes, { saldo:true });
       render(); vmSemDono(uid, lida, tsNuvem);
       return;
     }
@@ -954,7 +979,7 @@ window.renderConta = function renderConta(){
    aviso SIGNED_OUT, que vale também para as outras abas abertas. */
 let _vmSaindo = false;
 async function vmSair(){
-  if(_vmSaindo) return; _vmSaindo = true;
+  if(_vmSaindo) return; _vmSaindo = true; toast('Saindo…');
   try{
     if(vmTemEnvio()){ clearTimeout(_vmSyncTimer); _vmSyncTimer=null;
       await Promise.race([vmNuvemEmpurrar(), new Promise(r=>setTimeout(r,5000))]); }
@@ -1022,6 +1047,8 @@ async function vmApagarConta(){
       localStorage.setItem(VM_APAGADA, uid);             // nem esta nem outra aba guarda cópia
       vmTrocarDoc(null);
       localStorage.removeItem(vmChaveGuardada(uid));
+      /* o que o app perguntou se era dela e ficou sem resposta vai junto */
+      localStorage.setItem(VM_SEM_DONO, JSON.stringify((vmLerDoc(VM_SEM_DONO)||[]).filter(x=>!x.perg.includes(uid) || x.nao.includes(uid))));
       _vmSaindo = true;
       await vmdb.auth.signOut();
       r.innerHTML='';
@@ -1195,14 +1222,15 @@ window.paywall = function(reason){
   const ehRecovery = hash.get('type')==='recovery';
 
   /* Sessão que chegou pelo link do e-mail não prova de quem são os dados daqui. */
-  _vmSessaoDaqui = !hash.has('access_token') && !ehRecovery;
+  let senhaAberta = false;     // o link avisa duas vezes: reabrir apagaria o que foi digitado
+  const abrirSenha = ()=>{ if(!senhaAberta){ senhaAberta = true; vmDefinirSenha(false); } };
 
   /* A biblioteca chama isto com a trava da sessão na mão: esperar aqui por
      qualquer consulta dela trava tudo (sair não saía, e a sincronização parava
      ao voltar para o app). Por isso o trabalho vai para depois, no setTimeout. */
   vmdb.auth.onAuthStateChange((evt, sessao)=>{
     if(evt==='SIGNED_OUT'){
-      const saiu = _vmSaindo; _vmSessaoDaqui = false;
+      const saiu = _vmSaindo; _vmNoDisco = null;
       if(S.dono) vmTrocarDoc(null);
       VM.user = null; document.getElementById('overlayRoot').innerHTML='';
       setTimeout(async ()=>{
@@ -1216,19 +1244,19 @@ window.paywall = function(reason){
       await vmRefreshPlan(); await vmNuvemPuxar();
       if(evt==='SIGNED_IN') await vmTentarConvite();
     });
-    if(evt==='PASSWORD_RECOVERY') setTimeout(()=> vmDefinirSenha(false));
+    if(evt==='PASSWORD_RECOVERY') setTimeout(abrirSenha);
   });
 
   try{ await vmCarregarSessao(); }
   catch(e){ console.warn('VIZIO Money · acesso:', e.message); }  // falha aberta
-  _vmSessaoDaqui = false;      // quem entrar daqui em diante precisa provar ou responder
+  _vmNoDisco = null;           // quem entrar daqui em diante precisa provar ou responder
   vmChrome(); render();
 
   /* Puxa ANTES de liberar qualquer escrita — a trava contra sobrescrever
      a nuvem com uma cópia velha deste aparelho. */
   await vmNuvemPuxar();
 
-  if(ehRecovery && VM.user){ vmDefinirSenha(false); }
+  if(ehRecovery && VM.user) abrirSenha();
 
   await vmTentarConvite();   // já estava logado e abriu o link
 
