@@ -854,17 +854,18 @@ function migrate(r){
     }
   }
   /* Mês contínuo: a versão anterior prendia `start` em dezembro e ignorava o
-     ano da data. Acerta uma vez (p.mc) só o que cai de dez/2026 em diante; o
-     que já aconteceu em 2026 não se reescreve sozinho. */
+     ano da data. Acerta uma vez (p.mc) o que cai de dez/2026 em diante e a
+     compra de ano anterior que ficou com o mês certo no ano errado; o resto
+     de 2026 não se reescreve sozinho. */
   for(const p of (Array.isArray(r.purchases)?r.purchases:[])){
     if(!p || p.mc || !p.data) continue;
     const d = new Date(p.data+'T12:00:00');
-    const mes = isNaN(d) ? -1 : mesAbs(d, r.year);
-    if(mes < 0) continue;
-    if(mes >= 11 && p.start < 12){
-      const melhor = +((r.cards||[]).find(x=>x && x.nome===p.card)?.melhor || 1);
-      p.start = mes + (melhor > 1 && d.getDate() >= melhor ? 1 : 0);
-    }
+    if(isNaN(d)) continue;
+    const mes = mesAbs(d, r.year);
+    const melhor = +((r.cards||[]).find(x=>x && x.nome===p.card)?.melhor || 1);
+    const ciclo = melhor > 1 && d.getDate() >= melhor ? 1 : 0;
+    const semAno = Math.min(11, d.getMonth() + ciclo);   // o que a versão anterior gravava
+    if((mes >= 11 && p.start < 12) || (mes < 0 && +p.start === semAno)) p.start = mes + ciclo;
     p.mc = 1;
   }
   r.version = 4;
