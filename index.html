@@ -2749,7 +2749,7 @@ function today(m){return `${anoDe(m)}-${String(mesDoAno(m)+1).padStart(2,'0')}-0
 function exportData(){const blob=new Blob([JSON.stringify({...S,dono:undefined},null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`vizio-money-${new Date().getFullYear()}.json`;a.click();toast('Backup exportado');}
 function importData(e){const f=e.target.files[0];if(!f)return;const rd=new FileReader();
-  rd.onload=()=>{try{const novo=migrate(JSON.parse(rd.result)); novo.dono=S.dono; if(!S.dono) novo.updatedAt=0; S=novo;activeMonth=mesAtual();toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
+  rd.onload=()=>{try{const novo=migrate(JSON.parse(rd.result)); novo.dono=S.dono; if(!S.dono) novo.updatedAt=1; S=novo;activeMonth=mesAtual();toast('Dados importados');render();}catch(x){toast('Arquivo inválido')}};rd.readAsText(f);}
 
 function loadDemo(){
   const m=6; // Julho
