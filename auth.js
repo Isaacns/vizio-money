@@ -85,9 +85,12 @@ let _vmSyncTimer = null, _vmUltimoPayload = null, _vmPushLiberado = false;
 /* Mês vazio também não: ele nasce só de olhar a tela, e olhar não é mudança de
    dado — contaria como alteração e poria uma cópia velha por cima da nuvem. */
 const vmMesVazio = x => !!x && x.opening===null && ['incomes','investments','expenses'].every(k=>x[k]?.length===0);
-const vmPayload = () => { const { plan, updatedAt, ...resto } = S;
-  resto.months = Object.fromEntries(Object.entries(S.months).filter(([,x])=>!vmMesVazio(x)));
+const vmPayload = (doc=S) => { const { plan, updatedAt, ...resto } = doc;
+  resto.months = Object.fromEntries(Object.entries(doc.months).filter(([,x])=>!vmMesVazio(x)));
   return resto; };
+/* O banco devolve as chaves em outra ordem: compara sem depender dela. */
+const vmCanon = o => JSON.stringify(o, (k,v)=> v && typeof v==='object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.entries(v).sort(([a],[b])=> a<b?-1:1)) : v);
 
 function vmSyncChip(estado){
   const el = document.getElementById('syncChip'); if(!el) return;
@@ -180,8 +183,11 @@ async function vmNuvemPuxar(){
     _vmPushLiberado = true;
     if(!data || tsLocal > tsNuvem){ _vmUltimoPayload = null; vmNuvemAgendar(); }
     else {
-      /* Iguais: este é o ponto de partida. Sem anotar, a primeira troca de tela
-         subiria a cópia daqui por cima do que outro aparelho lançou depois. */
+      /* Mesmo carimbo. Conteúdo igual: anota o ponto de partida, senão a
+         primeira troca de tela subiria esta cópia por cima do que outro
+         aparelho lançou depois. Diferente: foi lançado aqui sem conexão — sobe. */
+      const nuvem = migrate({ ...structuredClone(DEFAULTS), ...data.dados });
+      if(vmCanon(vmPayload(nuvem)) !== vmCanon(vmPayload())){ _vmUltimoPayload = null; vmNuvemAgendar(); return; }
       _vmUltimoPayload = JSON.stringify(vmPayload());
       vmSyncChip('ok');
     }
