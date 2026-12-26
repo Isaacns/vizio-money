@@ -265,6 +265,11 @@ tfoot td{border-top:1px solid var(--line2);padding-top:9px}
   background:#1C2330;color:var(--warm);border:1px solid var(--line2);padding:11px 18px;border-radius:var(--r-full);font-size:13px;font-weight:600;
   box-shadow:var(--sh-lg);transition:.25s;pointer-events:none}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+/* o aviso deixa o toque passar, MENOS quando tem Desfazer: sem isto o botão
+   não recebia dedo nem mouse, e o toque acionava o que estava embaixo. */
+.toast.show button{pointer-events:auto}
+.toast.show:has(.toast-undo){pointer-events:auto}
+.toast-undo{overflow-wrap:anywhere}
 
 .foot{max-width:1080px;margin:24px auto 0;padding:0 18px;color:var(--s400);font-size:11px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .section-title{font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--s500);margin:26px 0 10px}
@@ -1357,8 +1362,16 @@ function chatPagamento(t){
   if(!vista)  return cartao && { pay:cartao };
   if(!cartao) return { pay:vista };
   const naVista = new RegExp(`${marca}(?:debito|pix|dinheiro|especie)\\b`).test(ts);
-  if(naVista !== noCartao) return { pay: naVista ? vista : cartao };
-  return { pay:vista, duvida:true };
+  /* Só grava à vista sem perguntar quando a frase não deixa brecha: "pix no
+     crédito" e "pix parcelado" vão para a fatura, "não passou no débito" é
+     negação, e outro número é outro pagamento ou outro preço. */
+  const credito = /\bparcelad[oa]\b|\b(?:debito|pix|dinheiro|especie)\b.*\b(?:credito|limite)\b/.test(ts);
+  const nega    = /\b(?:nao|sem|nem)\b/.test(ts);
+  const depois  = /\b(?:debito|pix|dinheiro|especie)\b.*\bcartao\b/.test(ts);
+  const outroN  = /\d/.test(ts.replace(/\bdia \d+|\b\d{1,2}\/\d{1,2}\b/g,' '));
+  if(!naVista && noCartao) return { pay:cartao };
+  if(naVista && !noCartao && !credito && !nega && !depois && !outroN) return { pay:vista };
+  return { pay: credito || nega ? cartao : vista, duvida:true };
 }
 function chatCategoria(t){
   /* casa com as categorias que o PRÓPRIO usuário cadastrou — nada de lista
@@ -2450,8 +2463,8 @@ function renomearCartao(i, novo){
   const soltas=gastos.filter(e=>e.pay===novo).length + S.purchases.filter(p=>p.card===novo).length;
   const ge=gastos.filter(e=>e.pay===antigo), pa=S.purchases.filter(p=>p.card===antigo);
   const por=n=>{ c.nome=n; ge.forEach(e=>e.pay=n); pa.forEach(p=>p.card=n); };
-  por(novo); render();
-  toastDesfazer(`${antigo} agora é ${novo}`+(soltas?` · ${soltas} compra(s) antiga(s) com esse nome voltaram para a fatura`:''), ()=>por(antigo));
+  por(novo); save();   // sem render(): redesenhar aqui engoliria o próximo toque
+  toastDesfazer(`${antigo} agora é ${novo}`+(soltas?` · juntou ${soltas} compra${soltas>1?'s':''} antiga${soltas>1?'s':''}`:''), ()=>por(antigo));
 }
 
 /* ---------- VIEW BASE ---------- */
@@ -2481,9 +2494,9 @@ function renderBase(){
     <table><thead><tr><th>Cartão</th><th>Vence dia</th><th>Melhor compra</th><th></th></tr></thead><tbody>
     ${S.cards.map((c,i)=>`<tr>
       <td><input class="f-nome" data-nome="${i}" value="${esc(c.nome)}" maxlength="30" autocomplete="off" aria-label="Nome do cartão"></td>
-      <td data-l="Vence dia"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-venc="${i}" value="${c.venc||10}"></td>
-      <td data-l="Melhor compra"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" data-melhor="${i}" value="${c.melhor||1}"></td>
-      <td><button class="rowdel" data-c="${esc(c.nome)}">✕</button></td></tr>`).join('')}
+      <td data-l="Vence dia"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" aria-label="Vence dia" data-venc="${i}" value="${c.venc||10}"></td>
+      <td data-l="Melhor compra"><input class="num f-mini" type="number" inputmode="numeric" min="1" max="31" aria-label="Melhor dia de compra" data-melhor="${i}" value="${c.melhor||1}"></td>
+      <td><button class="rowdel" aria-label="Apagar cartão" data-c="${esc(c.nome)}">✕</button></td></tr>`).join('')}
     </tbody></table>
      <div class="addrow">
        <input class="f-desc" id="c-name" placeholder="Nome (ex.: Nubank)">
@@ -2496,9 +2509,12 @@ function renderBase(){
      ${cardsLimited()?`<div class="budmeta" style="margin-top:6px">Free: até 2 cartões. <a href="#" onclick="paywall();return false" style="color:var(--brand-2)">Vire Pro</a> para ilimitado.</div>`:''}`;
   cc.querySelectorAll('.rowdel').forEach(b=>b.onclick=()=>{S.cards=S.cards.filter(x=>x.nome!==b.dataset.c);render()});
   cc.querySelectorAll('[data-nome]').forEach(inp=>inp.onchange=()=>{
-    const i=+inp.dataset.nome, n=inp.value.replace(/\s+/g,' ').trim(), nao=cartaoNomeRecusa(n,i);
-    if(nao || n===S.cards[i].nome){ inp.value=S.cards[i].nome; if(nao) toast(nao); return; }
+    const i=+inp.dataset.nome, atual=inp.defaultValue;
+    if(S.cards[i]?.nome!==atual) return;   // a nuvem trocou a lista enquanto digitava
+    const n=inp.value.replace(/\s+/g,' ').trim(), nao=cartaoNomeRecusa(n,i);
+    if(nao || n===atual){ inp.value=atual; if(nao) toast(nao); return; }
     renomearCartao(i,n);
+    inp.value=inp.defaultValue=n; inp.closest('tr').querySelector('.rowdel').dataset.c=n;
   });
   cc.querySelectorAll('[data-venc]').forEach(inp=>inp.onchange=()=>{S.cards[+inp.dataset.venc].venc=+inp.value||10;save();toast('Vencimento atualizado')});
   cc.querySelectorAll('[data-melhor]').forEach(inp=>inp.onchange=()=>{S.cards[+inp.dataset.melhor].melhor=+inp.value||1;save();toast('Melhor data atualizada')});
